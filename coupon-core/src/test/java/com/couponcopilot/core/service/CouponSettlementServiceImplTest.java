@@ -389,6 +389,83 @@ class CouponSettlementServiceImplTest {
         verify(couponSettlementMapper, never()).refundSettlement(any(), any());
     }
 
+    @Test
+    void shouldRejectLockWhenSpecificGoodsMismatchOrCasReturnsZero() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        LocalDateTime now = LocalDateTime.now();
+
+        UserCouponDO ucSpecific = userCoupon(10L, 1001L, 104L, now.minusDays(1), now.plusDays(10));
+        CouponTemplateDO tplSpecific = template(104L, 1001L, "VIP立减10", 0, 0, "SKU-VIP",
+                "{\"maximumDiscountAmount\":10}");
+        when(userCouponMapper.selectOne(any())).thenReturn(ucSpecific);
+        when(couponTemplateMapper.selectOne(any())).thenReturn(tplSpecific);
+
+        CouponLockReq specificReq = new CouponLockReq();
+        specificReq.setOrderId("ORD-SPEC-001");
+        specificReq.setUserCouponId(10L);
+        specificReq.setShopId(1001L);
+        specificReq.setItems(List.of(CartItemReq.builder().goodsCode("SKU-001").unitPrice(new BigDecimal("100.00")).quantity(1).build()));
+
+        ServiceException exGoods = assertThrows(ServiceException.class, () -> service.lockCoupon(specificReq));
+        assertEquals(BaseErrorCode.COUPON_STATE_INVALID.code(), exGoods.getErrorCode());
+        verify(userCouponMapper, never()).lockCoupon(any(), any());
+
+        UserCouponDO ucFull = userCoupon(11L, 1001L, 101L, now.minusDays(1), now.plusDays(10));
+        CouponTemplateDO tplFull = template(101L, 1001L, "立减15", 0, 1, null, "{\"maximumDiscountAmount\":15}");
+        when(userCouponMapper.selectOne(any())).thenReturn(ucFull);
+        when(couponTemplateMapper.selectOne(any())).thenReturn(tplFull);
+        when(userCouponMapper.lockCoupon(2001L, 11L)).thenReturn(0);
+
+        CouponLockReq casFailReq = new CouponLockReq();
+        casFailReq.setOrderId("ORD-CAS-001");
+        casFailReq.setUserCouponId(11L);
+        casFailReq.setShopId(1001L);
+        casFailReq.setItems(List.of(CartItemReq.builder().goodsCode("SKU-001").unitPrice(new BigDecimal("100.00")).quantity(1).build()));
+
+        ServiceException exCas = assertThrows(ServiceException.class, () -> service.lockCoupon(casFailReq));
+        assertEquals(BaseErrorCode.COUPON_ALREADY_LOCKED.code(), exCas.getErrorCode());
+        verify(couponSettlementMapper, never()).insert(any(CouponSettlementDO.class));
+    }
+
+    @Test
+    void shouldRejectVerifyWhenUserCouponCasReturnsZero() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        CouponSettlementDO settlement = CouponSettlementDO.builder()
+                .id(90001L).orderId("ORD-001").userId(2001L).userCouponId(1L).status(0).build();
+        when(couponSettlementMapper.selectOne(any())).thenReturn(settlement);
+        when(couponSettlementMapper.verifySettlement(90001L, 2001L)).thenReturn(1);
+        when(userCouponMapper.verifyCoupon(any(), any(), any())).thenReturn(0);
+
+        CouponSettlementOrderReq req = new CouponSettlementOrderReq();
+        req.setOrderId("ORD-001");
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.verifyCoupon(req));
+        assertEquals(BaseErrorCode.COUPON_STATE_INVALID.code(), ex.getErrorCode());
+    }
+
+    @Test
+    void shouldRejectRefundWhenSettlementNotFoundOrRollbackCasReturnsZero() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        CouponSettlementOrderReq req = new CouponSettlementOrderReq();
+        req.setOrderId("ORD-REFUND-ERR");
+
+        when(couponSettlementMapper.selectOne(any())).thenReturn(null);
+        ServiceException exNotFound = assertThrows(ServiceException.class, () -> service.refundCoupon(req));
+        assertEquals(BaseErrorCode.SETTLEMENT_NOT_FOUND.code(), exNotFound.getErrorCode());
+
+        LocalDateTime now = LocalDateTime.now();
+        CouponSettlementDO settlement = CouponSettlementDO.builder()
+                .id(90002L).orderId("ORD-REFUND-ERR").userId(2001L).userCouponId(1L).status(1).build();
+        UserCouponDO uc = userCoupon(1L, 1001L, 102L, now.minusDays(1), now.plusDays(5));
+        when(couponSettlementMapper.selectOne(any())).thenReturn(settlement);
+        when(userCouponMapper.selectOne(any())).thenReturn(uc);
+        when(couponSettlementMapper.refundSettlement(90002L, 2001L)).thenReturn(1);
+        when(userCouponMapper.rollbackCoupon(2001L, 1L, 0)).thenReturn(0);
+
+        ServiceException exCas = assertThrows(ServiceException.class, () -> service.refundCoupon(req));
+        assertEquals(BaseErrorCode.COUPON_STATE_INVALID.code(), exCas.getErrorCode());
+    }
+
     private static UserCouponDO userCoupon(Long id, Long shopId, Long templateId,
                                            LocalDateTime start, LocalDateTime end) {
         return UserCouponDO.builder()

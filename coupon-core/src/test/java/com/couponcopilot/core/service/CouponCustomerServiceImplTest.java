@@ -271,6 +271,64 @@ class CouponCustomerServiceImplTest {
         assertEquals("{\"termsOfUse\":200,\"maximumDiscountAmount\":30}", resp.getRecords().get(0).getConsumeRule());
     }
 
+    @Test
+    void shouldRedeemPlatformCouponWithZeroShopId() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        CouponTemplateDO platformTpl = activeTemplate(0L, 200L, 5);
+        platformTpl.setSource(1);
+        when(couponTemplateMapper.selectOne(any())).thenReturn(platformTpl);
+        when(userCouponMapper.selectCount(any())).thenReturn(0L);
+        when(couponTemplateMapper.decrementStock(0L, 200L)).thenReturn(1);
+        when(userCouponMapper.insert(any(UserCouponDO.class))).thenAnswer(invocation -> {
+            UserCouponDO arg = invocation.getArgument(0);
+            arg.setId(6001L);
+            return 1;
+        });
+
+        CouponRedeemReq req = new CouponRedeemReq();
+        req.setShopId(0L);
+        req.setTemplateId(200L);
+        UserCouponResp resp = service.redeemCoupon(req);
+
+        ArgumentCaptor<UserCouponDO> captor = ArgumentCaptor.forClass(UserCouponDO.class);
+        verify(userCouponMapper).insert(captor.capture());
+        assertEquals(0L, captor.getValue().getShopId());
+        assertEquals(1, captor.getValue().getReceiveCount());
+        assertEquals(6001L, resp.getId());
+        verify(couponTemplateMapper).decrementStock(0L, 200L);
+    }
+
+    @Test
+    void shouldRejectRedeemWhenTemplateNotFound() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        when(couponTemplateMapper.selectOne(any())).thenReturn(null);
+
+        CouponRedeemReq req = new CouponRedeemReq();
+        req.setShopId(1001L);
+        req.setTemplateId(999L);
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.redeemCoupon(req));
+        assertEquals(BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND.code(), ex.getErrorCode());
+        verify(couponTemplateMapper, never()).decrementStock(any(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldReturnEmptyWalletPageWithoutQueryingTemplates() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        when(userCouponMapper.selectPage(any(Page.class), any())).thenAnswer(invocation -> {
+            Page<UserCouponDO> page = invocation.getArgument(0);
+            page.setTotal(0L);
+            page.setRecords(List.of());
+            return page;
+        });
+
+        PageResp<UserCouponResp> resp = service.pageUserCoupons(new UserCouponPageReq());
+        assertEquals(0L, resp.getTotal());
+        assertEquals(0, resp.getRecords().size());
+        verify(couponTemplateMapper, never()).selectList(any());
+    }
+
     private static CouponTemplateDO activeTemplate(Long shopId, Long id, int stock) {
         return CouponTemplateDO.builder()
                 .id(id)

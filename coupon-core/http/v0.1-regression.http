@@ -1,0 +1,555 @@
+### ============================================================================
+### coupon-copilot v0.1 全链路回归用例集 (Step 12 回归基线)
+### 使用方法：在 IntelliJ IDEA 中打开本文件，右上角环境选择 `local`（8081），
+### 点击顶部绿色双箭头 `Run All Requests in File` 即可从头到尾自动回归全部 27 个用例。
+### ============================================================================
+
+### 1. 健康检查 & 生成本次运行唯一订单号
+GET {{baseUrl}}/api/coupon/health
+
+> {%
+    const runId = Date.now().toString();
+    client.global.set("orderA", "V01-A-" + runId);
+    client.global.set("orderB", "V01-B-" + runId);
+
+    client.test("1. 健康检查通过且返回 TraceId", function () {
+        client.assert(response.status === 200, "HTTP 状态码应为 200");
+        client.assert(response.headers.valueOf("X-Trace-Id") !== null, "响应头应包含 X-Trace-Id");
+        client.assert(response.body.code === "0", "业务码应为 0");
+        client.assert(response.body.data.status === "UP", "服务状态应为 UP");
+    });
+%}
+
+### 2. [B端] 建券 - 满200减30店铺券（限领1张，初始库存5）
+POST {{baseUrl}}/api/coupon/admin/template/create
+Content-Type: application/json
+X-Role: MERCHANT
+X-User-Id: {{merchantUserId}}
+X-Shop-Id: {{shopId}}
+
+{
+  "name": "回归测试-满200减30",
+  "source": 0,
+  "target": 1,
+  "type": 1,
+  "validStartTime": "2026-01-01 00:00:00",
+  "validEndTime": "2029-12-31 23:59:59",
+  "stock": 5,
+  "receiveRule": "{\"limitPerPerson\":1}",
+  "consumeRule": "{\"termsOfUse\":200,\"maximumDiscountAmount\":30}"
+}
+
+> {%
+    client.test("2. 创建满减券模板成功", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "建券应成功");
+        client.assert(response.body.data.stock === 5, "初始库存应为 5");
+        client.global.set("thresholdTplId", response.body.data.id);
+    });
+%}
+
+### 3. [B端] 建券 - 85折封顶50店铺券（限领2张，初始库存5）
+POST {{baseUrl}}/api/coupon/admin/template/create
+Content-Type: application/json
+X-Role: MERCHANT
+X-User-Id: {{merchantUserId}}
+X-Shop-Id: {{shopId}}
+
+{
+  "name": "回归测试-85折封顶50",
+  "source": 0,
+  "target": 1,
+  "type": 2,
+  "validStartTime": "2026-01-01 00:00:00",
+  "validEndTime": "2029-12-31 23:59:59",
+  "stock": 5,
+  "receiveRule": "{\"limitPerPerson\":2}",
+  "consumeRule": "{\"discountRate\":0.85,\"maximumDiscountAmount\":50}"
+}
+
+> {%
+    client.test("3. 创建折扣券模板成功", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "建券应成功");
+        client.global.set("percentTplId", response.body.data.id);
+    });
+%}
+
+### 4. [B端] 建券 - 立减10元指定商品券（SKU-VIP，初始库存3）
+POST {{baseUrl}}/api/coupon/admin/template/create
+Content-Type: application/json
+X-Role: MERCHANT
+X-User-Id: {{merchantUserId}}
+X-Shop-Id: {{shopId}}
+
+{
+  "name": "回归测试-VIP立减10",
+  "source": 0,
+  "target": 0,
+  "goodsCode": "SKU-VIP",
+  "type": 0,
+  "validStartTime": "2026-01-01 00:00:00",
+  "validEndTime": "2029-12-31 23:59:59",
+  "stock": 3,
+  "receiveRule": "{\"limitPerPerson\":1}",
+  "consumeRule": "{\"maximumDiscountAmount\":10}"
+}
+
+> {%
+    client.test("4. 创建指定商品立减券模板成功", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "建券应成功");
+        client.global.set("instantTplId", response.body.data.id);
+    });
+%}
+
+### 5. [B端-失败边界] 责任链校验拦截：满100减120
+POST {{baseUrl}}/api/coupon/admin/template/create
+Content-Type: application/json
+X-Role: MERCHANT
+X-User-Id: {{merchantUserId}}
+X-Shop-Id: {{shopId}}
+
+{
+  "name": "回归测试-非法倒挂规则",
+  "source": 0,
+  "target": 1,
+  "type": 1,
+  "validStartTime": "2026-01-01 00:00:00",
+  "validEndTime": "2029-12-31 23:59:59",
+  "stock": 5,
+  "receiveRule": "{\"limitPerPerson\":1}",
+  "consumeRule": "{\"termsOfUse\":100,\"maximumDiscountAmount\":120}"
+}
+
+> {%
+    client.test("5. 满减倒挂规则应返回 A000102", function () {
+        client.assert(response.body.code === "A000102", "预期错误码 A000102");
+    });
+%}
+
+### 6. [B端-失败边界] C端越权建券被拦截
+POST {{baseUrl}}/api/coupon/admin/template/create
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "name": "回归测试-越权建券",
+  "source": 0,
+  "target": 1,
+  "type": 0,
+  "validStartTime": "2026-01-01 00:00:00",
+  "validEndTime": "2029-12-31 23:59:59",
+  "stock": 5,
+  "receiveRule": "{\"limitPerPerson\":1}",
+  "consumeRule": "{\"maximumDiscountAmount\":10}"
+}
+
+> {%
+    client.test("6. 非 MERCHANT 建券应返回 A000001", function () {
+        client.assert(response.body.code === "A000001", "预期错误码 A000001");
+    });
+%}
+
+### 7. [B端] 分页查询模板（含名称模糊 + 低库存阈值 maxStock=10）
+GET {{baseUrl}}/api/coupon/admin/template/page?current=1&size=20&maxStock=10&name=%E5%9B%9E%E5%BD%92%E6%B5%8B%E8%AF%95
+X-Role: MERCHANT
+X-User-Id: {{merchantUserId}}
+X-Shop-Id: {{shopId}}
+
+> {%
+    client.test("7. 分页筛选低库存模板命中至少 3 条", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "查询应成功");
+        client.assert(response.body.data.records.length >= 3, "应查到刚创建的低库存模板");
+    });
+%}
+
+### 8. [B端] 增发库存（满减券 5 -> 15）
+POST {{baseUrl}}/api/coupon/admin/template/increase-stock
+Content-Type: application/json
+X-Role: MERCHANT
+X-User-Id: {{merchantUserId}}
+X-Shop-Id: {{shopId}}
+
+{
+  "templateId": "{{thresholdTplId}}",
+  "delta": 10
+}
+
+> {%
+    client.test("8. 增发库存后为 15", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "增发应成功");
+        client.assert(response.body.data.stock === 15, "库存应为 15");
+    });
+%}
+
+### 9. [B端] 紧急下线指定商品立减券
+POST {{baseUrl}}/api/coupon/admin/template/terminate
+Content-Type: application/json
+X-Role: MERCHANT
+X-User-Id: {{merchantUserId}}
+X-Shop-Id: {{shopId}}
+
+{
+  "templateId": "{{instantTplId}}"
+}
+
+> {%
+    client.test("9. 下线模板成功", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "下线应成功");
+    });
+%}
+
+### 10. [B端-失败边界] 已下线模板禁止增发库存
+POST {{baseUrl}}/api/coupon/admin/template/increase-stock
+Content-Type: application/json
+X-Role: MERCHANT
+X-User-Id: {{merchantUserId}}
+X-Shop-Id: {{shopId}}
+
+{
+  "templateId": "{{instantTplId}}",
+  "delta": 5
+}
+
+> {%
+    client.test("10. 已下线模板增发应返回 B000102", function () {
+        client.assert(response.body.code === "B000102", "预期错误码 B000102");
+    });
+%}
+
+### 11. [C端] 查询优惠券模板详情（携带分片键 shopId）
+GET {{baseUrl}}/api/coupon/template/{{shopId}}/{{thresholdTplId}}
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+> {%
+    client.test("11. 查询券详情成功且库存为 15", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "查询详情应成功");
+        client.assert(response.body.data.stock === 15, "详情库存应为 15");
+    });
+%}
+
+### 12. [C端] 搜索优惠券（MySQL LIKE，自动过滤已下线模板）
+GET {{baseUrl}}/api/coupon/search?keyword=%E5%9B%9E%E5%BD%92%E6%B5%8B%E8%AF%95&shopId={{shopId}}&current=1&size=20
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+> {%
+    client.test("12. 搜索仅返回生效中的回归测试券", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "搜券应成功");
+        client.assert(response.body.data.total >= 2, "至少命中 2 张生效券");
+        const hasTerminated = response.body.data.records.some(r => r.id === client.global.get("instantTplId"));
+        client.assert(!hasTerminated, "已下线券不应出现在搜索结果中");
+    });
+%}
+
+### 13. [C端] 领取满200减30券
+POST {{baseUrl}}/api/coupon/redeem
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "shopId": {{shopId}},
+  "templateId": "{{thresholdTplId}}"
+}
+
+> {%
+    client.test("13. 领取满减券成功", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "领券应成功");
+        client.assert(response.body.data.receiveCount === 1, "首次领取计数应为 1");
+        client.global.set("thresholdUcId", response.body.data.id);
+    });
+%}
+
+### 14. [C端-失败边界] 超过每人限领上限被拦截
+POST {{baseUrl}}/api/coupon/redeem
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "shopId": {{shopId}},
+  "templateId": "{{thresholdTplId}}"
+}
+
+> {%
+    client.test("14. 超限领应返回 B000202", function () {
+        client.assert(response.body.code === "B000202", "预期错误码 B000202");
+    });
+%}
+
+### 15. [C端-失败边界] 已下线模板禁止领取
+POST {{baseUrl}}/api/coupon/redeem
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "shopId": {{shopId}},
+  "templateId": "{{instantTplId}}"
+}
+
+> {%
+    client.test("15. 已下线券领取应返回 B000102", function () {
+        client.assert(response.body.code === "B000102", "预期错误码 B000102");
+    });
+%}
+
+### 16. [C端] 领取85折封顶50券
+POST {{baseUrl}}/api/coupon/redeem
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "shopId": {{shopId}},
+  "templateId": "{{percentTplId}}"
+}
+
+> {%
+    client.test("16. 领取折扣券成功", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "领券应成功");
+        client.global.set("percentUcId", response.body.data.id);
+    });
+%}
+
+### 17. [C端] 查询我的卡包（未使用状态）
+GET {{baseUrl}}/api/coupon/user-coupons?current=1&size=20&status=0
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+> {%
+    client.test("17. 卡包可查到刚领取的两张券", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "查卡包应成功");
+        const ids = response.body.data.records.map(r => r.id);
+        client.assert(ids.indexOf(client.global.get("thresholdUcId")) >= 0, "卡包应包含满减券");
+        client.assert(ids.indexOf(client.global.get("percentUcId")) >= 0, "卡包应包含折扣券");
+    });
+%}
+
+### 18. [结算试算] 300元购物车最优试算（85折减45 > 满200减30）
+POST {{baseUrl}}/api/coupon/settlement/calculate
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "shopId": {{shopId}},
+  "items": [
+    {
+      "goodsCode": "SKU-001",
+      "unitPrice": 150.00,
+      "quantity": 2
+    }
+  ]
+}
+
+> {%
+    client.test("18. 试算排序正确且折扣券优于满减券", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "试算应成功");
+        const data = response.body.data;
+        client.assert(Number(data.originalAmount) === 300, "原价应为 300");
+        client.assert(data.bestCoupon !== null, "应有最优推荐券");
+        const availableIds = data.available.map(i => i.userCouponId);
+        const pctIdx = availableIds.indexOf(client.global.get("percentUcId"));
+        const thrIdx = availableIds.indexOf(client.global.get("thresholdUcId"));
+        client.assert(pctIdx >= 0 && thrIdx >= 0, "两张新领券均应可用");
+        client.assert(pctIdx < thrIdx, "85折(减45)应排在满减(减30)之前");
+        client.assert(Number(data.available[pctIdx].discountAmount) === 45, "85折优惠应为 45");
+        client.assert(Number(data.available[thrIdx].discountAmount) === 30, "满减优惠应为 30");
+    });
+%}
+
+### 19. [结算试算] 100元购物车提示凑单差额（还差100元）
+POST {{baseUrl}}/api/coupon/settlement/calculate
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "shopId": {{shopId}},
+  "items": [
+    {
+      "goodsCode": "SKU-001",
+      "unitPrice": 100.00,
+      "quantity": 1
+    }
+  ]
+}
+
+> {%
+    client.test("19. 100元购物车应提示满200减30还差100元", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "试算应成功");
+        const item = response.body.data.unavailable.find(i => i.userCouponId === client.global.get("thresholdUcId"));
+        client.assert(item !== undefined, "满减券应在不可用列表");
+        client.assert(Number(item.gapAmount) === 100, "凑单差额应为 100");
+    });
+%}
+
+### 20. [Path A] 下单锁定满减券（订单A）
+POST {{baseUrl}}/api/coupon/settlement/lock
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "orderId": "{{orderA}}",
+  "userCouponId": "{{thresholdUcId}}",
+  "shopId": {{shopId}},
+  "items": [
+    {
+      "goodsCode": "SKU-001",
+      "unitPrice": 200.00,
+      "quantity": 1
+    }
+  ]
+}
+
+> {%
+    client.test("20. Path A 锁定成功：结算单=0锁定中，用户券=1锁定中", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "锁定应成功");
+        client.assert(response.body.data.status === 0, "结算单状态应为 0(LOCKED)");
+        client.assert(response.body.data.userCouponStatus === 1, "用户券状态应为 1(LOCKED)");
+        client.assert(Number(response.body.data.discountAmount) === 30, "优惠额应为 30");
+        client.assert(Number(response.body.data.payAmount) === 170, "实付额应为 170");
+    });
+%}
+
+### 21. [结算-失败边界] 同一订单号禁止重复锁券
+POST {{baseUrl}}/api/coupon/settlement/lock
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "orderId": "{{orderA}}",
+  "userCouponId": "{{percentUcId}}",
+  "shopId": {{shopId}},
+  "items": [
+    {
+      "goodsCode": "SKU-001",
+      "unitPrice": 200.00,
+      "quantity": 1
+    }
+  ]
+}
+
+> {%
+    client.test("21. 同订单重复锁券应返回 B000304", function () {
+        client.assert(response.body.code === "B000304", "预期错误码 B000304");
+    });
+%}
+
+### 22. [Path A] 模拟支付核销（订单A）
+POST {{baseUrl}}/api/coupon/settlement/verify
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "orderId": "{{orderA}}"
+}
+
+> {%
+    client.test("22. Path A 核销成功：结算单=1已核销，用户券=2已使用", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "核销应成功");
+        client.assert(response.body.data.status === 1, "结算单状态应为 1(VERIFIED)");
+        client.assert(response.body.data.userCouponStatus === 2, "用户券状态应为 2(USED)");
+        client.assert(response.body.data.useTime !== null, "核销时间不应为空");
+    });
+%}
+
+### 23. [结算-失败边界] 重复核销被拒绝
+POST {{baseUrl}}/api/coupon/settlement/verify
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "orderId": "{{orderA}}"
+}
+
+> {%
+    client.test("23. 重复核销应返回 B000303", function () {
+        client.assert(response.body.code === "B000303", "预期错误码 B000303");
+    });
+%}
+
+### 24. [Path A] 模拟退款回滚（订单A，已核销退回未使用）
+POST {{baseUrl}}/api/coupon/settlement/refund
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "orderId": "{{orderA}}"
+}
+
+> {%
+    client.test("24. Path A 退款回滚成功：结算单=2已退款，用户券=0未使用", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "退款回滚应成功");
+        client.assert(response.body.data.status === 2, "结算单状态应为 2(REFUNDED)");
+        client.assert(response.body.data.userCouponStatus === 0, "未过期券应恢复为 0(UNUSED)");
+    });
+%}
+
+### 25. [结算-失败边界] 重复退款被拒绝
+POST {{baseUrl}}/api/coupon/settlement/refund
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "orderId": "{{orderA}}"
+}
+
+> {%
+    client.test("25. 重复退款应返回 B000303", function () {
+        client.assert(response.body.code === "B000303", "预期错误码 B000303");
+    });
+%}
+
+### 26. [Path B] 退回后的券再次锁定（订单B）
+POST {{baseUrl}}/api/coupon/settlement/lock
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "orderId": "{{orderB}}",
+  "userCouponId": "{{thresholdUcId}}",
+  "shopId": {{shopId}},
+  "items": [
+    {
+      "goodsCode": "SKU-001",
+      "unitPrice": 200.00,
+      "quantity": 1
+    }
+  ]
+}
+
+> {%
+    client.test("26. 退回后的券可再次锁定", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "再次锁定应成功");
+        client.assert(response.body.data.status === 0, "结算单状态应为 0(LOCKED)");
+        client.assert(response.body.data.userCouponStatus === 1, "用户券状态应为 1(LOCKED)");
+    });
+%}
+
+### 27. [Path B] 未支付取消订单退款回滚（订单B：锁定中 -> 未使用）
+POST {{baseUrl}}/api/coupon/settlement/refund
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "orderId": "{{orderB}}"
+}
+
+> {%
+    client.test("27. Path B 取消解锁成功：结算单=2已退款，用户券=0未使用", function () {
+        client.assert(response.status === 200 && response.body.code === "0", "取消解锁应成功");
+        client.assert(response.body.data.status === 2, "结算单状态应为 2(REFUNDED)");
+        client.assert(response.body.data.userCouponStatus === 0, "用户券状态应恢复为 0(UNUSED)");
+    });
+%}

@@ -300,6 +300,52 @@ class CouponTemplateServiceImplTest {
         verify(couponTemplateMapper, never()).terminateTemplate(any(), any());
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldRejectPageTemplatesForNonMerchantRole() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        CouponTemplatePageReq req = new CouponTemplatePageReq();
+
+        assertThrows(ClientException.class, () -> service.pageTemplates(req));
+        verify(couponTemplateMapper, never()).selectPage(any(Page.class), any());
+    }
+
+    @Test
+    void shouldRejectIncreaseStockWhenCasUpdateReturnsZero() {
+        UserContext.set(UserInfo.builder().role(UserRole.MERCHANT).userId(9001L).shopId(1001L).build());
+        CouponTemplateDO active = CouponTemplateDO.builder()
+                .id(100L).shopId(1001L).stock(20).status(0)
+                .validEndTime(LocalDateTime.now().plusDays(5))
+                .build();
+        when(couponTemplateMapper.selectOne(any())).thenReturn(active);
+        when(couponTemplateMapper.increaseStock(1001L, 100L, 50)).thenReturn(0);
+
+        CouponTemplateIncreaseStockReq req = new CouponTemplateIncreaseStockReq();
+        req.setTemplateId(100L);
+        req.setDelta(50);
+
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.increaseStock(req));
+        assertEquals(BaseErrorCode.COUPON_TEMPLATE_ENDED.code(), ex.getErrorCode());
+    }
+
+    @Test
+    void shouldRejectTerminateWhenNotFoundOrCasUpdateReturnsZero() {
+        UserContext.set(UserInfo.builder().role(UserRole.MERCHANT).userId(9001L).shopId(1001L).build());
+        CouponTemplateTerminateReq req = new CouponTemplateTerminateReq();
+        req.setTemplateId(100L);
+
+        when(couponTemplateMapper.selectOne(any())).thenReturn(null);
+        ServiceException exNotFound = assertThrows(ServiceException.class, () -> service.terminateTemplate(req));
+        assertEquals(BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND.code(), exNotFound.getErrorCode());
+
+        CouponTemplateDO active = CouponTemplateDO.builder().id(100L).shopId(1001L).status(0).build();
+        when(couponTemplateMapper.selectOne(any())).thenReturn(active);
+        when(couponTemplateMapper.terminateTemplate(1001L, 100L)).thenReturn(0);
+
+        ServiceException exEnded = assertThrows(ServiceException.class, () -> service.terminateTemplate(req));
+        assertEquals(BaseErrorCode.COUPON_TEMPLATE_ENDED.code(), exEnded.getErrorCode());
+    }
+
     private static CouponTemplateCreateReq validReq() {
         CouponTemplateCreateReq req = new CouponTemplateCreateReq();
         req.setName("双十一满200减30店铺券");
