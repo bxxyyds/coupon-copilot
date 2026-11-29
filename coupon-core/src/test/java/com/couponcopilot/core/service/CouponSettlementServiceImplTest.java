@@ -3,14 +3,21 @@ package com.couponcopilot.core.service;
 import com.couponcopilot.common.context.UserContext;
 import com.couponcopilot.common.context.UserInfo;
 import com.couponcopilot.common.context.UserRole;
+import com.couponcopilot.common.errorcode.BaseErrorCode;
 import com.couponcopilot.common.exception.ClientException;
+import com.couponcopilot.common.exception.ServiceException;
+import com.couponcopilot.core.dao.entity.CouponSettlementDO;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
+import com.couponcopilot.core.dao.mapper.CouponSettlementMapper;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dao.mapper.UserCouponMapper;
 import com.couponcopilot.core.dto.req.CartItemReq;
 import com.couponcopilot.core.dto.req.CouponCalculateReq;
+import com.couponcopilot.core.dto.req.CouponLockReq;
+import com.couponcopilot.core.dto.req.CouponSettlementOrderReq;
 import com.couponcopilot.core.dto.resp.CouponCalculateResp;
+import com.couponcopilot.core.dto.resp.CouponSettlementResp;
 import com.couponcopilot.core.service.impl.CouponSettlementServiceImpl;
 import com.couponcopilot.core.service.strategy.CouponCalculateStrategyFactory;
 import com.couponcopilot.core.service.strategy.InstantDiscountStrategy;
@@ -21,8 +28,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -35,6 +48,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -46,6 +61,9 @@ class CouponSettlementServiceImplTest {
     @Mock
     private CouponTemplateMapper couponTemplateMapper;
 
+    @Mock
+    private CouponSettlementMapper couponSettlementMapper;
+
     private CouponSettlementServiceImpl service;
 
     @BeforeEach
@@ -55,7 +73,20 @@ class CouponSettlementServiceImplTest {
                 new ThresholdDiscountStrategy(),
                 new PercentageDiscountStrategy()
         ));
-        service = new CouponSettlementServiceImpl(userCouponMapper, couponTemplateMapper, factory, new ObjectMapper());
+        TransactionTemplate directTxTemplate = new TransactionTemplate() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) throws TransactionException {
+                return action.doInTransaction(new SimpleTransactionStatus());
+            }
+        };
+        service = new CouponSettlementServiceImpl(
+                userCouponMapper,
+                couponTemplateMapper,
+                couponSettlementMapper,
+                directTxTemplate,
+                factory,
+                new ObjectMapper()
+        );
     }
 
     @AfterEach
@@ -183,6 +214,179 @@ class CouponSettlementServiceImplTest {
 
         UserContext.set(UserInfo.builder().role(UserRole.MERCHANT).userId(9001L).shopId(1001L).build());
         assertThrows(ClientException.class, () -> service.calculateBestCoupon(req));
+    }
+
+    @Test
+    void shouldLockCouponAndCreateSettlementSuccessfully() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        LocalDateTime now = LocalDateTime.now();
+        UserCouponDO uc = userCoupon(1L, 1001L, 102L, now.minusDays(1), now.plusDays(10));
+        CouponTemplateDO tpl = template(102L, 1001L, "满200减30", 1, 1, null,
+                "{\"termsOfUse\":200,\"maximumDiscountAmount\":30}");
+
+        when(userCouponMapper.selectOne(any())).thenReturn(uc);
+        when(couponTemplateMapper.selectOne(any())).thenReturn(tpl);
+        when(userCouponMapper.lockCoupon(2001L, 1L)).thenReturn(1);
+        when(couponSettlementMapper.insert(any(CouponSettlementDO.class))).thenAnswer(invocation -> {
+            CouponSettlementDO arg = invocation.getArgument(0);
+            arg.setId(90001L);
+            return 1;
+        });
+
+        CouponLockReq req = new CouponLockReq();
+        req.setOrderId("ORD-001");
+        req.setUserCouponId(1L);
+        req.setShopId(1001L);
+        req.setItems(List.of(CartItemReq.builder().goodsCode("SKU-1").unitPrice(new BigDecimal("200.00")).quantity(1).build()));
+
+        CouponSettlementResp resp = service.lockCoupon(req);
+
+        ArgumentCaptor<CouponSettlementDO> captor = ArgumentCaptor.forClass(CouponSettlementDO.class);
+        verify(couponSettlementMapper).insert(captor.capture());
+        CouponSettlementDO saved = captor.getValue();
+        assertEquals("ORD-001", saved.getOrderId());
+        assertEquals(new BigDecimal("30.00"), saved.getDiscountAmount());
+        assertEquals(new BigDecimal("170.00"), saved.getPayAmount());
+        assertEquals(0, saved.getStatus());
+
+        assertEquals(90001L, resp.getId());
+        assertEquals(0, resp.getStatus());
+        assertEquals(1, resp.getUserCouponStatus());
+    }
+
+    @Test
+    void shouldRejectLockWhenAlreadyLockedNotEligibleOrDuplicateOrder() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        LocalDateTime now = LocalDateTime.now();
+
+        UserCouponDO lockedUc = userCoupon(1L, 1001L, 102L, now.minusDays(1), now.plusDays(10));
+        lockedUc.setStatus(1);
+        when(userCouponMapper.selectOne(any())).thenReturn(lockedUc);
+
+        CouponLockReq req = new CouponLockReq();
+        req.setOrderId("ORD-001");
+        req.setUserCouponId(1L);
+        req.setItems(List.of(CartItemReq.builder().goodsCode("SKU-1").unitPrice(new BigDecimal("250.00")).quantity(1).build()));
+        ServiceException exLocked = assertThrows(ServiceException.class, () -> service.lockCoupon(req));
+        assertEquals(BaseErrorCode.COUPON_ALREADY_LOCKED.code(), exLocked.getErrorCode());
+
+        UserCouponDO unusedUc = userCoupon(1L, 1001L, 102L, now.minusDays(1), now.plusDays(10));
+        CouponTemplateDO tpl = template(102L, 1001L, "满200减30", 1, 1, null,
+                "{\"termsOfUse\":200,\"maximumDiscountAmount\":30}");
+        when(userCouponMapper.selectOne(any())).thenReturn(unusedUc);
+        when(couponTemplateMapper.selectOne(any())).thenReturn(tpl);
+
+        CouponLockReq lowAmountReq = new CouponLockReq();
+        lowAmountReq.setOrderId("ORD-002");
+        lowAmountReq.setUserCouponId(1L);
+        lowAmountReq.setItems(List.of(CartItemReq.builder().goodsCode("SKU-1").unitPrice(new BigDecimal("100.00")).quantity(1).build()));
+        ServiceException exUnmet = assertThrows(ServiceException.class, () -> service.lockCoupon(lowAmountReq));
+        assertEquals(BaseErrorCode.COUPON_STATE_INVALID.code(), exUnmet.getErrorCode());
+
+        when(userCouponMapper.lockCoupon(2001L, 1L)).thenReturn(1);
+        when(couponSettlementMapper.insert(any(CouponSettlementDO.class))).thenThrow(new DuplicateKeyException("uk_order_id"));
+        ServiceException exDup = assertThrows(ServiceException.class, () -> service.lockCoupon(req));
+        assertEquals(BaseErrorCode.SETTLEMENT_ORDER_DUPLICATE.code(), exDup.getErrorCode());
+    }
+
+    @Test
+    void shouldVerifyLockedSettlementSuccessfully() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        CouponSettlementDO settlement = CouponSettlementDO.builder()
+                .id(90001L).orderId("ORD-001").userId(2001L).userCouponId(1L).couponTemplateId(102L)
+                .originalAmount(new BigDecimal("200.00")).discountAmount(new BigDecimal("30.00"))
+                .payAmount(new BigDecimal("170.00")).status(0).build();
+        when(couponSettlementMapper.selectOne(any())).thenReturn(settlement);
+        when(couponSettlementMapper.verifySettlement(90001L, 2001L)).thenReturn(1);
+        when(userCouponMapper.verifyCoupon(any(), any(), any())).thenReturn(1);
+
+        CouponSettlementOrderReq req = new CouponSettlementOrderReq();
+        req.setOrderId("ORD-001");
+        CouponSettlementResp resp = service.verifyCoupon(req);
+
+        assertEquals(1, resp.getStatus());
+        assertEquals(2, resp.getUserCouponStatus());
+        assertNotNull(resp.getUseTime());
+    }
+
+    @Test
+    void shouldRejectVerifyWhenNotFoundOrAlreadyVerified() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        CouponSettlementOrderReq req = new CouponSettlementOrderReq();
+        req.setOrderId("ORD-MISSING");
+
+        when(couponSettlementMapper.selectOne(any())).thenReturn(null);
+        ServiceException exMissing = assertThrows(ServiceException.class, () -> service.verifyCoupon(req));
+        assertEquals(BaseErrorCode.SETTLEMENT_NOT_FOUND.code(), exMissing.getErrorCode());
+
+        CouponSettlementDO verified = CouponSettlementDO.builder().id(90001L).orderId("ORD-001").userId(2001L).status(1).build();
+        when(couponSettlementMapper.selectOne(any())).thenReturn(verified);
+        ServiceException exState = assertThrows(ServiceException.class, () -> service.verifyCoupon(req));
+        assertEquals(BaseErrorCode.COUPON_STATE_INVALID.code(), exState.getErrorCode());
+    }
+
+    @Test
+    void shouldRefundUnexpiredCouponBackToUnused() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        LocalDateTime now = LocalDateTime.now();
+        CouponSettlementDO settlement = CouponSettlementDO.builder()
+                .id(90001L).orderId("ORD-001").userId(2001L).userCouponId(1L).couponTemplateId(102L)
+                .originalAmount(new BigDecimal("200.00")).discountAmount(new BigDecimal("30.00"))
+                .payAmount(new BigDecimal("170.00")).status(1).build();
+        UserCouponDO uc = userCoupon(1L, 1001L, 102L, now.minusDays(1), now.plusDays(5));
+
+        when(couponSettlementMapper.selectOne(any())).thenReturn(settlement);
+        when(userCouponMapper.selectOne(any())).thenReturn(uc);
+        when(couponSettlementMapper.refundSettlement(90001L, 2001L)).thenReturn(1);
+        when(userCouponMapper.rollbackCoupon(2001L, 1L, 0)).thenReturn(1);
+
+        CouponSettlementOrderReq req = new CouponSettlementOrderReq();
+        req.setOrderId("ORD-001");
+        CouponSettlementResp resp = service.refundCoupon(req);
+
+        assertEquals(2, resp.getStatus());
+        assertEquals(0, resp.getUserCouponStatus());
+        assertNull(resp.getUseTime());
+        verify(userCouponMapper).rollbackCoupon(2001L, 1L, 0);
+    }
+
+    @Test
+    void shouldRefundExpiredCouponToExpired() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        LocalDateTime now = LocalDateTime.now();
+        CouponSettlementDO settlement = CouponSettlementDO.builder()
+                .id(90001L).orderId("ORD-002").userId(2001L).userCouponId(2L).couponTemplateId(102L)
+                .originalAmount(new BigDecimal("200.00")).discountAmount(new BigDecimal("30.00"))
+                .payAmount(new BigDecimal("170.00")).status(0).build();
+        UserCouponDO expiredUc = userCoupon(2L, 1001L, 102L, now.minusDays(10), now.minusMinutes(1));
+
+        when(couponSettlementMapper.selectOne(any())).thenReturn(settlement);
+        when(userCouponMapper.selectOne(any())).thenReturn(expiredUc);
+        when(couponSettlementMapper.refundSettlement(90001L, 2001L)).thenReturn(1);
+        when(userCouponMapper.rollbackCoupon(2001L, 2L, 3)).thenReturn(1);
+
+        CouponSettlementOrderReq req = new CouponSettlementOrderReq();
+        req.setOrderId("ORD-002");
+        CouponSettlementResp resp = service.refundCoupon(req);
+
+        assertEquals(2, resp.getStatus());
+        assertEquals(3, resp.getUserCouponStatus());
+        verify(userCouponMapper).rollbackCoupon(2001L, 2L, 3);
+    }
+
+    @Test
+    void shouldRejectDuplicateRefund() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        CouponSettlementDO alreadyRefunded = CouponSettlementDO.builder()
+                .id(90001L).orderId("ORD-002").userId(2001L).status(2).build();
+        when(couponSettlementMapper.selectOne(any())).thenReturn(alreadyRefunded);
+
+        CouponSettlementOrderReq req = new CouponSettlementOrderReq();
+        req.setOrderId("ORD-002");
+
+        ServiceException exDup = assertThrows(ServiceException.class, () -> service.refundCoupon(req));
+        assertEquals(BaseErrorCode.COUPON_STATE_INVALID.code(), exDup.getErrorCode());
+        verify(couponSettlementMapper, never()).refundSettlement(any(), any());
     }
 
     private static UserCouponDO userCoupon(Long id, Long shopId, Long templateId,

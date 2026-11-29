@@ -20,6 +20,10 @@ public enum BaseErrorCode implements IErrorCode {
     COUPON_STOCK_NOT_ENOUGH("B000201", "优惠券库存不足"),
     COUPON_RECEIVE_LIMIT_EXCEEDED("B000202", "已达到每人限领上限"),
     COUPON_ALREADY_LOCKED("B000301", "优惠券已被锁定"),
+    USER_COUPON_NOT_FOUND("B000302", "用户优惠券不存在"),
+    COUPON_STATE_INVALID("B000303", "优惠券状态不允许当前操作"),
+    SETTLEMENT_ORDER_DUPLICATE("B000304", "该订单已存在优惠券结算记录"),
+    SETTLEMENT_NOT_FOUND("B000305", "优惠券结算单不存在"),
 
     // ========== C: 下游与模型服务异常 ==========
     REMOTE_ERROR("C000001", "下游服务调用异常");
