@@ -1,14 +1,49 @@
 package com.couponcopilot.core.dao.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
+import com.couponcopilot.core.dao.entity.UserCouponDO;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
+
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 优惠券模板 Mapper。
  */
 public interface CouponTemplateMapper extends BaseMapper<CouponTemplateDO> {
+
+    /**
+     * 按分片键 shop_id 分组批量回查模板，避免无分片键的跨分片 IN 查询。
+     */
+    static Map<Long, CouponTemplateDO> selectMapByShopGroup(CouponTemplateMapper mapper,
+                                                            Collection<UserCouponDO> userCoupons) {
+        if (userCoupons == null || userCoupons.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, Set<Long>> shopToTemplateIds = userCoupons.stream()
+                .collect(Collectors.groupingBy(
+                        UserCouponDO::getShopId,
+                        Collectors.mapping(UserCouponDO::getCouponTemplateId, Collectors.toSet())
+                ));
+        Map<Long, CouponTemplateDO> result = new HashMap<>();
+        for (Map.Entry<Long, Set<Long>> entry : shopToTemplateIds.entrySet()) {
+            List<CouponTemplateDO> templates = mapper.selectList(Wrappers.lambdaQuery(CouponTemplateDO.class)
+                    .eq(CouponTemplateDO::getShopId, entry.getKey())
+                    .in(CouponTemplateDO::getId, entry.getValue()));
+            for (CouponTemplateDO tpl : templates) {
+                result.put(tpl.getId(), tpl);
+            }
+        }
+        return result;
+    }
 
     /**
      * 原子增发模板库存（携带分片键 shop_id，仅允许对生效中模板操作）。

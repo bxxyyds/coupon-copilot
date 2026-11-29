@@ -34,7 +34,7 @@ public class OpenApiConfig {
     public OperationCustomizer globalIdentityHeaderCustomizer() {
         return (operation, handlerMethod) -> {
             String controllerName = handlerMethod.getBeanType().getSimpleName();
-            boolean isCustomerApi = controllerName.contains("Customer");
+            boolean isCustomerApi = controllerName.contains("Customer") || controllerName.contains("Settlement");
 
             StringSchema roleSchema = new StringSchema();
             roleSchema.setEnum(List.of("MERCHANT", "CUSTOMER"));

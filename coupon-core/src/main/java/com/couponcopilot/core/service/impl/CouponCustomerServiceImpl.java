@@ -33,12 +33,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * C 端查券、搜券、领券与我的卡包服务实现（v0.1 直连 MySQL）。
@@ -166,7 +162,8 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         Page<UserCouponDO> page = userCouponMapper.selectPage(
                 new Page<>(req.getCurrent(), req.getSize()), wrapper);
         List<UserCouponDO> userCoupons = page.getRecords();
-        Map<Long, CouponTemplateDO> templateMap = loadTemplatesByShopGroup(userCoupons);
+        Map<Long, CouponTemplateDO> templateMap =
+                CouponTemplateMapper.selectMapByShopGroup(couponTemplateMapper, userCoupons);
 
         List<UserCouponResp> records = userCoupons.stream()
                 .map(uc -> toUserCouponResp(uc, templateMap.get(uc.getCouponTemplateId())))
@@ -199,28 +196,6 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         } catch (JsonProcessingException ex) {
             throw new ServiceException("优惠券领取规则解析异常");
         }
-    }
-
-    private Map<Long, CouponTemplateDO> loadTemplatesByShopGroup(List<UserCouponDO> userCoupons) {
-        if (userCoupons == null || userCoupons.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        // 按分片键 shopId 分组回查模板，避免无分片键的跨库 IN 查询
-        Map<Long, Set<Long>> shopToTemplateIds = userCoupons.stream()
-                .collect(Collectors.groupingBy(
-                        UserCouponDO::getShopId,
-                        Collectors.mapping(UserCouponDO::getCouponTemplateId, Collectors.toSet())
-                ));
-        Map<Long, CouponTemplateDO> result = new HashMap<>();
-        for (Map.Entry<Long, Set<Long>> entry : shopToTemplateIds.entrySet()) {
-            List<CouponTemplateDO> templates = couponTemplateMapper.selectList(Wrappers.lambdaQuery(CouponTemplateDO.class)
-                    .eq(CouponTemplateDO::getShopId, entry.getKey())
-                    .in(CouponTemplateDO::getId, entry.getValue()));
-            for (CouponTemplateDO tpl : templates) {
-                result.put(tpl.getId(), tpl);
-            }
-        }
-        return result;
     }
 
     private UserCouponResp toUserCouponResp(UserCouponDO userCoupon, CouponTemplateDO template) {
