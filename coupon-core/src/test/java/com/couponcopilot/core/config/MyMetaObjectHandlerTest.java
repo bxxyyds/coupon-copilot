@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.FieldFill;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.couponcopilot.core.dao.entity.UserCouponDO;
 import lombok.Data;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.reflection.MetaObject;
@@ -37,6 +38,7 @@ class MyMetaObjectHandlerTest {
     static void initTableInfo() {
         // strictInsertFill 会从 TableInfoHelper 读取 @TableField(fill=...) 元数据
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), DummyEntity.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), UserCouponDO.class);
     }
 
     @Test
@@ -77,5 +79,16 @@ class MyMetaObjectHandlerTest {
 
         assertNotNull(entity.getUpdateTime());
         assertTrue(entity.getUpdateTime().isAfter(oldTime));
+    }
+
+    @Test
+    void insertFillShouldPopulateTimestampsOnUserCouponWithoutDelFlag() {
+        UserCouponDO userCoupon = new UserCouponDO();
+        MetaObject metaObject = SystemMetaObject.forObject(userCoupon);
+
+        handler.insertFill(metaObject);
+
+        assertNotNull(userCoupon.getCreateTime());
+        assertNotNull(userCoupon.getUpdateTime());
     }
 }

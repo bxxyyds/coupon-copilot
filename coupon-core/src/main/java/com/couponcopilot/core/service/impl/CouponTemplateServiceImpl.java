@@ -97,7 +97,7 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
         Page<CouponTemplateDO> page = couponTemplateMapper.selectPage(
                 new Page<>(req.getCurrent(), req.getSize()), wrapper);
         List<CouponTemplateResp> records = page.getRecords().stream()
-                .map(this::toResp)
+                .map(CouponTemplateResp::from)
                 .toList();
         return PageResp.of(page.getCurrent(), page.getSize(), page.getTotal(), records);
     }
@@ -127,7 +127,7 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
         }
         log.info("Increased coupon template stock id={}, shopId={}, delta={}, newStock={}",
                 refreshed.getId(), shopId, req.getDelta(), refreshed.getStock());
-        return toResp(refreshed);
+        return CouponTemplateResp.from(refreshed);
     }
 
     @Override
@@ -177,25 +177,5 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
         return couponTemplateMapper.selectOne(Wrappers.lambdaQuery(CouponTemplateDO.class)
                 .eq(CouponTemplateDO::getShopId, shopId)
                 .eq(CouponTemplateDO::getId, templateId));
-    }
-
-    private CouponTemplateResp toResp(CouponTemplateDO entity) {
-        return CouponTemplateResp.builder()
-                .id(entity.getId())
-                .shopId(entity.getShopId())
-                .name(entity.getName())
-                .source(entity.getSource())
-                .target(entity.getTarget())
-                .goodsCode(entity.getGoodsCode())
-                .type(entity.getType())
-                .validStartTime(entity.getValidStartTime())
-                .validEndTime(entity.getValidEndTime())
-                .stock(entity.getStock())
-                .receiveRule(entity.getReceiveRule())
-                .consumeRule(entity.getConsumeRule())
-                .status(entity.getStatus())
-                .createTime(entity.getCreateTime())
-                .updateTime(entity.getUpdateTime())
-                .build();
     }
 }

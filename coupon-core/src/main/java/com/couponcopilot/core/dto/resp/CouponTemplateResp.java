@@ -1,5 +1,6 @@
 package com.couponcopilot.core.dto.resp;
 
+import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
@@ -71,4 +72,27 @@ public class CouponTemplateResp {
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     @Schema(description = "更新时间")
     private LocalDateTime updateTime;
+
+    /**
+     * 从持久化实体转换为响应 DTO。
+     */
+    public static CouponTemplateResp from(CouponTemplateDO entity) {
+        return CouponTemplateResp.builder()
+                .id(entity.getId())
+                .shopId(entity.getShopId())
+                .name(entity.getName())
+                .source(entity.getSource())
+                .target(entity.getTarget())
+                .goodsCode(entity.getGoodsCode())
+                .type(entity.getType())
+                .validStartTime(entity.getValidStartTime())
+                .validEndTime(entity.getValidEndTime())
+                .stock(entity.getStock())
+                .receiveRule(entity.getReceiveRule())
+                .consumeRule(entity.getConsumeRule())
+                .status(entity.getStatus())
+                .createTime(entity.getCreateTime())
+                .updateTime(entity.getUpdateTime())
+                .build();
+    }
 }

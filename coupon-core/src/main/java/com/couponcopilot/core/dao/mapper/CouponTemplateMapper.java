@@ -38,4 +38,19 @@ public interface CouponTemplateMapper extends BaseMapper<CouponTemplateDO> {
             """)
     int terminateTemplate(@Param("shopId") Long shopId,
                           @Param("templateId") Long templateId);
+
+    /**
+     * 原子扣减 1 张模板库存（携带分片键 shop_id，仅允许对生效中且库存大于 0 的模板扣减）。
+     */
+    @Update("""
+            UPDATE t_coupon_template
+            SET stock = stock - 1, update_time = NOW()
+            WHERE shop_id = #{shopId}
+              AND id = #{templateId}
+              AND status = 0
+              AND del_flag = 0
+              AND stock > 0
+            """)
+    int decrementStock(@Param("shopId") Long shopId,
+                       @Param("templateId") Long templateId);
 }

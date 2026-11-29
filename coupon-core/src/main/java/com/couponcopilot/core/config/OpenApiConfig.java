@@ -3,11 +3,14 @@ package com.couponcopilot.core.config;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
 import io.swagger.v3.oas.models.info.Info;
+import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.media.StringSchema;
 import io.swagger.v3.oas.models.parameters.Parameter;
 import org.springdoc.core.customizers.OperationCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.List;
 
 /**
  * Knife4j / OpenAPI 3 基础信息与全局调试请求头配置。
@@ -24,19 +27,36 @@ public class OpenApiConfig {
     }
 
     /**
-     * 为所有接口自动补充可选的身份请求头，方便在 Knife4j 单接口调试页直接填写与勾选。
+     * 为接口自动补充身份请求头：B 端接口默认示例 MERCHANT（带 X-Shop-Id），C 端接口默认示例 CUSTOMER（免填 X-Shop-Id），
+     * 并为 X-Role 提供枚举可选值（MERCHANT / CUSTOMER）。
      */
     @Bean
     public OperationCustomizer globalIdentityHeaderCustomizer() {
         return (operation, handlerMethod) -> {
-            addHeaderIfAbsent(operation, "X-Role", "调用方角色：MERCHANT(B端商家) / CUSTOMER(C端买家)", "MERCHANT");
-            addHeaderIfAbsent(operation, "X-Shop-Id", "店铺ID（B端店铺券操作必填）", "1001");
-            addHeaderIfAbsent(operation, "X-User-Id", "用户ID（C端操作或B端运营ID）", "2001");
+            String controllerName = handlerMethod.getBeanType().getSimpleName();
+            boolean isCustomerApi = controllerName.contains("Customer");
+
+            StringSchema roleSchema = new StringSchema();
+            roleSchema.setEnum(List.of("MERCHANT", "CUSTOMER"));
+            String defaultRole = isCustomerApi ? "CUSTOMER" : "MERCHANT";
+
+            addHeaderIfAbsent(operation, "X-Role", "调用方角色：MERCHANT(B端商家) / CUSTOMER(C端买家)",
+                    roleSchema, defaultRole);
+            if (!isCustomerApi) {
+                addHeaderIfAbsent(operation, "X-Shop-Id", "店铺ID（B端店铺券操作必填）",
+                        new StringSchema(), "1001");
+            }
+            addHeaderIfAbsent(operation, "X-User-Id", "用户ID（C端操作必填，B端代表运营ID）",
+                    new StringSchema(), "2001");
             return operation;
         };
     }
 
-    private void addHeaderIfAbsent(Operation operation, String name, String description, String example) {
+    private void addHeaderIfAbsent(Operation operation,
+                                   String name,
+                                   String description,
+                                   Schema<?> schema,
+                                   String example) {
         boolean exists = operation.getParameters() != null
                 && operation.getParameters().stream().anyMatch(p -> name.equalsIgnoreCase(p.getName()));
         if (exists) {
@@ -47,7 +67,7 @@ public class OpenApiConfig {
                 .name(name)
                 .description(description)
                 .required(false)
-                .schema(new StringSchema())
+                .schema(schema)
                 .example(example));
     }
 }
