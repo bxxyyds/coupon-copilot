@@ -27,8 +27,9 @@ public class CouponLockReq {
     @Schema(description = "要锁定的用户卡包券ID", example = "2126985884169482241")
     private Long userCouponId;
 
+    @NotNull(message = "订单所属店铺ID shopId 不能为空")
     @Min(value = 0, message = "店铺ID不能为负数")
-    @Schema(description = "可选结算店铺ID（传入时校验店铺归属）", example = "1001")
+    @Schema(description = "订单所属店铺ID（必填，服务端据此校验优惠券店铺归属，防止跨店用券）", example = "1001")
     private Long shopId;
 
     @NotEmpty(message = "购物车商品清单不能为空")

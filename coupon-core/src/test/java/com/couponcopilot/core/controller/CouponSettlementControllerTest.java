@@ -165,4 +165,24 @@ class CouponSettlementControllerTest {
                 .andExpect(jsonPath("$.data.status").value(2))
                 .andExpect(jsonPath("$.data.userCouponStatus").value(0));
     }
+
+    @Test
+    void shouldRejectLockWithoutShopId() throws Exception {
+        String body = """
+                {
+                  "orderId": "ORD-NO-SHOP",
+                  "userCouponId": 1,
+                  "items": [{"goodsCode": "SKU-1", "unitPrice": 200.00, "quantity": 1}]
+                }
+                """;
+        mockMvc.perform(post("/api/coupon/settlement/lock")
+                        .header("X-Role", "CUSTOMER")
+                        .header("X-User-Id", "2001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("A000001"));
+
+        verify(couponSettlementService, never()).lockCoupon(any());
+    }
 }
