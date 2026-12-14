@@ -1,5 +1,6 @@
 package com.couponcopilot.ai.service;
 
+import com.couponcopilot.ai.config.AiAgentProperties;
 import com.couponcopilot.ai.config.AiModelProperties;
 import com.couponcopilot.ai.dto.req.ChatStreamReqDTO;
 import com.couponcopilot.ai.errorcode.AiErrorCode;
@@ -7,11 +8,16 @@ import com.couponcopilot.ai.llm.ChatMessage;
 import com.couponcopilot.ai.llm.LlmClient;
 import com.couponcopilot.ai.llm.LlmStreamHandler;
 import com.couponcopilot.ai.llm.LlmStreamRequest;
+import com.couponcopilot.ai.llm.ToolCall;
+import com.couponcopilot.ai.tool.AgentTool;
+import com.couponcopilot.ai.tool.ToolExecutionContext;
+import com.couponcopilot.ai.tool.ToolRegistry;
 import com.couponcopilot.common.context.UserContext;
 import com.couponcopilot.common.context.UserInfo;
 import com.couponcopilot.common.context.UserRole;
 import com.couponcopilot.common.result.Result;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -21,10 +27,13 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -32,29 +41,35 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * AI 流式对话编排服务：负责构建上下文、调度异步 SSE 推流与清理线程上下文。
+ * AI 流式对话编排服务：支持多轮 Function Calling 循环（上限 5 轮、单工具超时 5s）与标准 SSE 推流。
  */
 @Slf4j
 @Service
 public class AiChatService {
 
     private final LlmClient llmClient;
-    private final AiModelProperties properties;
+    private final AiModelProperties modelProperties;
+    private final AiAgentProperties agentProperties;
+    private final ToolRegistry toolRegistry;
     private final ThreadPoolExecutor aiSseExecutor;
     private final ObjectMapper objectMapper;
 
     public AiChatService(LlmClient llmClient,
-                         AiModelProperties properties,
+                         AiModelProperties modelProperties,
+                         AiAgentProperties agentProperties,
+                         ToolRegistry toolRegistry,
                          @Qualifier("aiSseExecutor") ThreadPoolExecutor aiSseExecutor,
                          ObjectMapper objectMapper) {
         this.llmClient = llmClient;
-        this.properties = properties;
+        this.modelProperties = modelProperties;
+        this.agentProperties = agentProperties;
+        this.toolRegistry = toolRegistry;
         this.aiSseExecutor = aiSseExecutor;
         this.objectMapper = objectMapper;
     }
 
     /**
-     * 发起单轮 SSE 流式对话，按标准事件名推送 thinking -> delta -> done / error。
+     * 发起 SSE 流式对话，按标准事件名推送 thinking -> (tool_call)* -> delta -> done / error。
      */
     public SseEmitter streamChat(ChatStreamReqDTO req) {
         // 在初始请求线程同步捕获 traceId 与用户身份，避免异步线程中丢失
@@ -64,77 +79,28 @@ public class AiChatService {
                 ? req.getSessionId().trim()
                 : UUID.randomUUID().toString().replace("-", "").substring(0, 16);
 
-        SseEmitter emitter = new SseEmitter(properties.getSseTimeoutMs());
+        SseEmitter emitter = new SseEmitter(modelProperties.getSseTimeoutMs());
         AtomicBoolean emitterClosed = new AtomicBoolean(false);
         AtomicReference<Runnable> upstreamCancelRef = new AtomicReference<>(() -> {});
+        AtomicReference<CountDownLatch> activeLatchRef = new AtomicReference<>();
         long startNanos = System.nanoTime();
         AtomicLong firstTokenMsRef = new AtomicLong(-1L);
 
-        registerLifecycleCallbacks(emitter, emitterClosed, upstreamCancelRef, traceId);
+        registerLifecycleCallbacks(emitter, emitterClosed, upstreamCancelRef, activeLatchRef, traceId);
 
-        List<ChatMessage> messages = List.of(
-                ChatMessage.system(buildSystemPrompt(userInfo)),
-                ChatMessage.user(req.getMessage().trim())
-        );
+        List<ChatMessage> conversation = new ArrayList<>();
+        conversation.add(ChatMessage.system(buildSystemPrompt(userInfo)));
+        conversation.add(ChatMessage.user(req.getMessage().trim()));
+
+        ToolExecutionContext toolContext = ToolExecutionContext.builder()
+                .userInfo(userInfo)
+                .traceId(traceId)
+                .build();
 
         try {
-            aiSseExecutor.execute(() -> runInContext(traceId, userInfo, () -> {
-                if (emitterClosed.get()) {
-                    return;
-                }
-                sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
-                        Map.of("stage", "chat", "message", "正在思考..."));
-
-                if (emitterClosed.get()) {
-                    return;
-                }
-
-                LlmStreamRequest llmReq = LlmStreamRequest.builder()
-                        .messages(messages)
-                        .temperature(properties.getTemperature())
-                        .maxTokens(properties.getMaxTokens())
-                        .build();
-
-                Runnable cancelHandle = llmClient.streamChat(llmReq, new LlmStreamHandler() {
-                    @Override
-                    public void onDelta(String content) {
-                        runWithTraceId(traceId, () -> {
-                            firstTokenMsRef.compareAndSet(-1L, elapsedMs(startNanos));
-                            sendEvent(emitter, emitterClosed, upstreamCancelRef, "delta",
-                                    Map.of("content", content));
-                        });
-                    }
-
-                    @Override
-                    public void onComplete() {
-                        runWithTraceId(traceId, () -> {
-                            if (emitterClosed.get()) {
-                                return;
-                            }
-                            Map<String, Object> donePayload = new LinkedHashMap<>();
-                            donePayload.put("sessionId", sessionId);
-                            donePayload.put("traceId", traceId);
-                            donePayload.put("model", llmClient.getModelName());
-                            long firstTokenMs = firstTokenMsRef.get();
-                            donePayload.put("firstTokenMs", firstTokenMs >= 0 ? firstTokenMs : elapsedMs(startNanos));
-                            donePayload.put("totalMs", elapsedMs(startNanos));
-                            sendEvent(emitter, emitterClosed, upstreamCancelRef, "done", donePayload);
-                            completeEmitter(emitter, emitterClosed);
-                        });
-                    }
-
-                    @Override
-                    public void onError(String errorCode, String errorMessage) {
-                        runWithTraceId(traceId, () -> emitErrorAndComplete(
-                                emitter, emitterClosed, upstreamCancelRef, errorCode, errorMessage, traceId));
-                    }
-                });
-
-                upstreamCancelRef.set(cancelHandle);
-                if (emitterClosed.get()) {
-                    cancelHandle.run();
-                }
-            }));
+            aiSseExecutor.execute(() -> runInContext(traceId, userInfo, () ->
+                    runAgentLoop(conversation, toolContext, sessionId, traceId, startNanos,
+                            firstTokenMsRef, emitter, emitterClosed, upstreamCancelRef, activeLatchRef)));
         } catch (RejectedExecutionException ex) {
             log.warn("AI SSE thread pool saturated, traceId={}", traceId);
             emitErrorAndComplete(emitter, emitterClosed, upstreamCancelRef,
@@ -144,14 +110,213 @@ public class AiChatService {
         return emitter;
     }
 
+    private void runAgentLoop(List<ChatMessage> conversation,
+                              ToolExecutionContext toolContext,
+                              String sessionId,
+                              String traceId,
+                              long startNanos,
+                              AtomicLong firstTokenMsRef,
+                              SseEmitter emitter,
+                              AtomicBoolean emitterClosed,
+                              AtomicReference<Runnable> upstreamCancelRef,
+                              AtomicReference<CountDownLatch> activeLatchRef) {
+        if (emitterClosed.get()) {
+            return;
+        }
+        sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
+                Map.of("stage", "chat", "message", "正在思考..."));
+
+        int maxIterations = Math.max(1, agentProperties.getMaxIterations());
+        List<Map<String, Object>> toolDefs = toolRegistry.listOpenAiToolDefinitions();
+
+        for (int iteration = 1; iteration <= maxIterations; iteration++) {
+            if (emitterClosed.get()) {
+                return;
+            }
+
+            RoundOutcome outcome = executeOneLlmRound(
+                    conversation, toolDefs, traceId, startNanos, firstTokenMsRef,
+                    emitter, emitterClosed, upstreamCancelRef, activeLatchRef);
+
+            if (emitterClosed.get()) {
+                return;
+            }
+            if (outcome.errorCode != null) {
+                emitErrorAndComplete(emitter, emitterClosed, upstreamCancelRef,
+                        outcome.errorCode, outcome.errorMessage, traceId);
+                return;
+            }
+            if (outcome.toolCalls == null || outcome.toolCalls.isEmpty()) {
+                // 本轮未请求工具，说明模型已输出最终回答，推送 done 并结束流
+                Map<String, Object> donePayload = new LinkedHashMap<>();
+                donePayload.put("sessionId", sessionId);
+                donePayload.put("traceId", traceId);
+                donePayload.put("model", llmClient.getModelName());
+                long firstTokenMs = firstTokenMsRef.get();
+                donePayload.put("firstTokenMs", firstTokenMs >= 0 ? firstTokenMs : elapsedMs(startNanos));
+                donePayload.put("totalMs", elapsedMs(startNanos));
+                donePayload.put("iterations", iteration);
+                sendEvent(emitter, emitterClosed, upstreamCancelRef, "done", donePayload);
+                completeEmitter(emitter, emitterClosed);
+                return;
+            }
+
+            // 达到最大迭代次数仍要求调工具时强行中止，防止死循环烧 Token
+            if (iteration >= maxIterations) {
+                log.warn("Agent reached max iterations ({}), aborting loop", maxIterations);
+                emitErrorAndComplete(emitter, emitterClosed, upstreamCancelRef,
+                        AiErrorCode.AI_MAX_ITERATIONS_EXCEEDED.code(),
+                        AiErrorCode.AI_MAX_ITERATIONS_EXCEEDED.message(),
+                        traceId);
+                return;
+            }
+
+            // 记录本轮 assistant 的 tool_calls，随后逐个执行工具并把结果回填为 tool 消息
+            String assistantContent = outcome.assistantText.isEmpty() ? null : outcome.assistantText;
+            conversation.add(ChatMessage.assistantToolCalls(assistantContent, outcome.toolCalls));
+
+            for (ToolCall toolCall : outcome.toolCalls) {
+                if (emitterClosed.get()) {
+                    return;
+                }
+                String toolName = toolCall.getFunction() != null ? toolCall.getFunction().getName() : "";
+                String rawArgs = toolCall.getFunction() != null ? toolCall.getFunction().getArguments() : "{}";
+
+                Map<String, Object> runningEvent = new LinkedHashMap<>();
+                runningEvent.put("status", "running");
+                runningEvent.put("toolName", toolName);
+                runningEvent.put("arguments", rawArgs);
+                sendEvent(emitter, emitterClosed, upstreamCancelRef, "tool_call", runningEvent);
+
+                long toolStart = System.nanoTime();
+                String toolResultJson = executeSingleTool(toolName, rawArgs, toolContext);
+                long toolDurationMs = elapsedMs(toolStart);
+
+                Map<String, Object> completedEvent = new LinkedHashMap<>();
+                completedEvent.put("status", "completed");
+                completedEvent.put("toolName", toolName);
+                completedEvent.put("durationMs", toolDurationMs);
+                sendEvent(emitter, emitterClosed, upstreamCancelRef, "tool_call", completedEvent);
+
+                conversation.add(ChatMessage.toolResult(toolCall.getId(), toolName, toolResultJson));
+            }
+        }
+    }
+
+    private RoundOutcome executeOneLlmRound(List<ChatMessage> conversation,
+                                            List<Map<String, Object>> toolDefs,
+                                            String traceId,
+                                            long startNanos,
+                                            AtomicLong firstTokenMsRef,
+                                            SseEmitter emitter,
+                                            AtomicBoolean emitterClosed,
+                                            AtomicReference<Runnable> upstreamCancelRef,
+                                            AtomicReference<CountDownLatch> activeLatchRef) {
+        CountDownLatch latch = new CountDownLatch(1);
+        activeLatchRef.set(latch);
+
+        StringBuilder assistantText = new StringBuilder();
+        AtomicReference<List<ToolCall>> toolCallsRef = new AtomicReference<>();
+        AtomicReference<String> errorCodeRef = new AtomicReference<>();
+        AtomicReference<String> errorMsgRef = new AtomicReference<>();
+
+        LlmStreamRequest llmReq = LlmStreamRequest.builder()
+                .messages(List.copyOf(conversation))
+                .temperature(modelProperties.getTemperature())
+                .maxTokens(modelProperties.getMaxTokens())
+                .tools(toolDefs)
+                .build();
+
+        Runnable cancelHandle = llmClient.streamChat(llmReq, new LlmStreamHandler() {
+            @Override
+            public void onDelta(String content) {
+                runWithTraceId(traceId, () -> {
+                    assistantText.append(content);
+                    firstTokenMsRef.compareAndSet(-1L, elapsedMs(startNanos));
+                    sendEvent(emitter, emitterClosed, upstreamCancelRef, "delta",
+                            Map.of("content", content));
+                });
+            }
+
+            @Override
+            public void onToolCalls(List<ToolCall> toolCalls) {
+                toolCallsRef.set(toolCalls);
+                latch.countDown();
+            }
+
+            @Override
+            public void onComplete() {
+                latch.countDown();
+            }
+
+            @Override
+            public void onError(String errorCode, String errorMessage) {
+                errorCodeRef.set(errorCode);
+                errorMsgRef.set(errorMessage);
+                latch.countDown();
+            }
+        });
+
+        upstreamCancelRef.set(cancelHandle);
+        if (emitterClosed.get()) {
+            cancelHandle.run();
+            latch.countDown();
+        }
+
+        try {
+            latch.await();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            cancelHandle.run();
+            return RoundOutcome.error(AiErrorCode.AI_MODEL_CALL_ERROR.code(), "对话执行被中断");
+        } finally {
+            activeLatchRef.compareAndSet(latch, null);
+            upstreamCancelRef.compareAndSet(cancelHandle, () -> {});
+        }
+
+        if (errorCodeRef.get() != null) {
+            return RoundOutcome.error(errorCodeRef.get(), errorMsgRef.get());
+        }
+        return new RoundOutcome(assistantText.toString(), toolCallsRef.get(), null, null);
+    }
+
+    private String executeSingleTool(String toolName, String rawArgs, ToolExecutionContext context) {
+        Optional<AgentTool> toolOpt = toolRegistry.findByName(toolName);
+        if (toolOpt.isEmpty()) {
+            log.warn("LLM requested unknown tool: {}", toolName);
+            return "{\"code\":\"A000404\",\"message\":\"未找到名为 " + escapeJson(toolName) + " 的工具\"}";
+        }
+
+        JsonNode argsNode;
+        try {
+            String json = StringUtils.hasText(rawArgs) ? rawArgs : "{}";
+            argsNode = objectMapper.readTree(json);
+        } catch (JsonProcessingException ex) {
+            log.warn("Invalid JSON arguments for tool={}: {}", toolName, ex.getOriginalMessage());
+            return "{\"code\":\"A000100\",\"message\":\"工具参数不是合法 JSON，请修正参数格式后重试\"}";
+        }
+
+        try {
+            return toolOpt.get().execute(argsNode, context);
+        } catch (Exception ex) {
+            log.error("Unexpected error executing tool={}", toolName, ex);
+            return "{\"code\":\"B000001\",\"message\":\"工具执行内部异常\"}";
+        }
+    }
+
     private void registerLifecycleCallbacks(SseEmitter emitter,
                                             AtomicBoolean emitterClosed,
                                             AtomicReference<Runnable> upstreamCancelRef,
+                                            AtomicReference<CountDownLatch> activeLatchRef,
                                             String traceId) {
         Runnable cleanup = () -> {
             emitterClosed.set(true);
             Runnable cancel = upstreamCancelRef.getAndSet(() -> {});
             cancel.run();
+            CountDownLatch latch = activeLatchRef.getAndSet(null);
+            if (latch != null) {
+                latch.countDown();
+            }
         };
         emitter.onCompletion(cleanup);
         emitter.onTimeout(() -> {
@@ -217,19 +382,22 @@ public class AiChatService {
     private static String buildSystemPrompt(UserInfo userInfo) {
         UserRole role = userInfo != null ? userInfo.getRole() : null;
         if (role == UserRole.MERCHANT) {
-            return "你是 coupon-copilot 卡券智能副驾驶的商家运营助手。请用简洁清晰的中文回答商家关于优惠券运营、活动设计与常见问题；"
-                    + "当前尚未接入实时业务工具与知识库，切勿编造真实店铺库存或系统状态数据。";
+            return "你是 coupon-copilot 卡券智能副驾驶的商家运营助手。请用简洁清晰的中文回答商家问题。"
+                    + "当商家查询优惠券列表、库存或低库存预警时，必须主动调用 list_merchant_templates 工具获取真实数据，切勿编造库存数字。";
         }
         if (role == UserRole.CUSTOMER) {
-            return "你是 coupon-copilot 卡券智能副驾驶的买家导购助手。请用简洁友好的中文解答优惠券使用疑问；"
-                    + "当前尚未接入实时卡包查询与试算工具，切勿编造用户卡包或优惠金额数据。";
+            return "你是 coupon-copilot 卡券智能副驾驶的买家导购助手。请用简洁友好的中文解答问题。"
+                    + "当买家查询个人卡包时调用 query_my_coupons，试算购物车最省钱方案时调用 calculate_best_coupon，切勿编造优惠金额或卡包数据。";
         }
-        return "你是 coupon-copilot 卡券智能副驾驶，请用简洁准确的中文回答用户问题；"
-                + "当前尚未接入实时业务查询工具，切勿编造真实数据库或库存数据。";
+        return "你是 coupon-copilot 卡券智能副驾驶。需要查询真实卡券、库存或试算优惠时，请优先调用已提供的只读工具，切勿编造真实业务数据。";
     }
 
     private static long elapsedMs(long startNanos) {
         return Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+    }
+
+    private static String escapeJson(String raw) {
+        return raw == null ? "" : raw.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     private static void runInContext(String traceId, UserInfo userInfo, Runnable action) {
@@ -255,6 +423,12 @@ public class AiChatService {
             action.run();
         } finally {
             MDC.remove(Result.TRACE_ID_MDC_KEY);
+        }
+    }
+
+    private record RoundOutcome(String assistantText, List<ToolCall> toolCalls, String errorCode, String errorMessage) {
+        static RoundOutcome error(String code, String msg) {
+            return new RoundOutcome("", null, code, msg);
         }
     }
 }

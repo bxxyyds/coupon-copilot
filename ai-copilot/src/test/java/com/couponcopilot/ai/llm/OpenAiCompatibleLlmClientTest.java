@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -194,6 +195,72 @@ class OpenAiCompatibleLlmClientTest {
 
         props.setApiKey("   ");
         assertFalse(props.isConfigured());
+    }
+
+    @Test
+    void shouldAssembleChunkedToolCallsAndSendToolsPayload() throws Exception {
+        String sseBody = ""
+                + "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"list_merchant_templates\",\"arguments\":\"{\\\"max\"}}]}}]}\n\n"
+                + "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"Stock\\\":100}\"}}]}}]}\n\n"
+                + "data: [DONE]\n\n";
+
+        mockWebServer.enqueue(new MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(sseBody));
+
+        AiModelProperties props = createProperties(mockWebServer.url("/v1").toString(), "test-key", "qwen3.5:9b");
+        OpenAiCompatibleLlmClient client = new OpenAiCompatibleLlmClient(okHttpClient, props, objectMapper);
+
+        AtomicReference<List<ToolCall>> callsRef = new AtomicReference<>();
+        AtomicInteger completeCount = new AtomicInteger();
+        CountDownLatch latch = new CountDownLatch(1);
+
+        List<Map<String, Object>> tools = List.of(Map.of(
+                "type", "function",
+                "function", Map.of("name", "list_merchant_templates", "description", "查券")
+        ));
+
+        client.streamChat(
+                LlmStreamRequest.builder()
+                        .messages(List.of(ChatMessage.user("我有哪些券快没库存了")))
+                        .tools(tools)
+                        .build(),
+                new LlmStreamHandler() {
+                    @Override
+                    public void onDelta(String content) {
+                    }
+
+                    @Override
+                    public void onToolCalls(List<ToolCall> toolCalls) {
+                        callsRef.set(toolCalls);
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onComplete() {
+                        completeCount.incrementAndGet();
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onError(String errorCode, String errorMessage) {
+                        latch.countDown();
+                    }
+                });
+
+        assertTrue(latch.await(5, TimeUnit.SECONDS));
+        assertEquals(0, completeCount.get());
+        assertEquals(1, callsRef.get().size());
+        ToolCall call = callsRef.get().get(0);
+        assertEquals("call_abc", call.getId());
+        assertEquals("list_merchant_templates", call.getFunction().getName());
+        assertEquals("{\"maxStock\":100}", call.getFunction().getArguments());
+
+        RecordedRequest recorded = mockWebServer.takeRequest(2, TimeUnit.SECONDS);
+        JsonNode reqJson = objectMapper.readTree(recorded.getBody().readUtf8());
+        assertEquals("auto", reqJson.get("tool_choice").asText());
+        assertEquals(1, reqJson.get("tools").size());
     }
 
     private void assertHttpErrorMapped(int statusCode, String expectedErrorCode) throws Exception {

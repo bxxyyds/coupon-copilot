@@ -16,12 +16,26 @@ import java.util.concurrent.atomic.AtomicInteger;
 @Configuration
 public class AiHttpConfig {
 
-    @Bean
+    @Bean(name = "llmOkHttpClient")
     public OkHttpClient llmOkHttpClient(AiModelProperties properties) {
         return new OkHttpClient.Builder()
                 .connectTimeout(properties.getConnectTimeoutSeconds(), TimeUnit.SECONDS)
                 .readTimeout(properties.getReadTimeoutSeconds(), TimeUnit.SECONDS)
                 .writeTimeout(properties.getConnectTimeoutSeconds(), TimeUnit.SECONDS)
+                .retryOnConnectionFailure(false)
+                .build();
+    }
+
+    /**
+     * 专用于调用 coupon-core 业务工具的 HTTP 客户端，严格限定 5s 超时，与大模型长连接隔离。
+     */
+    @Bean(name = "toolOkHttpClient")
+    public OkHttpClient toolOkHttpClient(AiAgentProperties agentProperties) {
+        int timeoutSeconds = Math.max(1, agentProperties.getToolTimeoutSeconds());
+        return new OkHttpClient.Builder()
+                .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(false)
                 .build();
     }

@@ -1,5 +1,7 @@
 package com.couponcopilot.ai.llm;
 
+import java.util.List;
+
 /**
  * 大模型流式响应回调接口。
  */
@@ -11,7 +13,13 @@ public interface LlmStreamHandler {
     void onDelta(String content);
 
     /**
-     * 流式生成正常结束时触发（仅触发一次）。
+     * 本轮模型请求调用工具时触发（在流式 tool_calls 分片全部聚合完成后调用一次）。
+     */
+    default void onToolCalls(List<ToolCall> toolCalls) {
+    }
+
+    /**
+     * 流式生成正常结束且无工具调用时触发（仅触发一次）。
      */
     void onComplete();
 

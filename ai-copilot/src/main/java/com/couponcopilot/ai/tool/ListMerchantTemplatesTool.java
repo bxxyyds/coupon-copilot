@@ -1,0 +1,90 @@
+package com.couponcopilot.ai.tool;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 只读工具 1：查询 B 端商家优惠券模板列表（支持名称模糊搜、状态、券类型及低库存筛选）。
+ */
+@Component
+@RequiredArgsConstructor
+public class ListMerchantTemplatesTool implements AgentTool {
+
+    private static final int DEFAULT_PAGE_SIZE = 10;
+    private static final int MAX_PAGE_SIZE = 20;
+
+    private final CouponCoreClient couponCoreClient;
+
+    @Override
+    public String name() {
+        return "list_merchant_templates";
+    }
+
+    @Override
+    public String description() {
+        return "查询当前商家的优惠券模板分页列表，支持按名称模糊搜索、状态(0生效中/1已结束)、券类型(0立减/1满减/2折扣)及低库存阈值(maxStock，查询剩余库存严格小于该值的券，如查快没库存的券可传 maxStock=100)筛选。";
+    }
+
+    @Override
+    public Map<String, Object> parametersSchema() {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("name", Map.of("type", "string", "description", "优惠券名称模糊关键词（可选）"));
+        props.put("status", Map.of("type", "integer", "description", "状态筛选：0生效中，1已结束（可选）"));
+        props.put("type", Map.of("type", "integer", "description", "券类型筛选：0立减，1满减，2折扣（可选）"));
+        props.put("maxStock", Map.of("type", "integer", "description", "低库存阈值，筛选剩余库存严格小于该值的券，例如 100（可选）"));
+        props.put("current", Map.of("type", "integer", "description", "页码，默认 1（可选）"));
+        props.put("size", Map.of("type", "integer", "description", "每页条数，默认 10，最大 20（可选）"));
+
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "object");
+        schema.put("properties", props);
+        schema.put("required", List.of());
+        return schema;
+    }
+
+    @Override
+    public String execute(JsonNode arguments, ToolExecutionContext context) {
+        Map<String, String> query = new LinkedHashMap<>();
+        int current = readPositiveInt(arguments, "current", 1, Integer.MAX_VALUE);
+        int size = readPositiveInt(arguments, "size", DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
+        query.put("current", String.valueOf(current));
+        query.put("size", String.valueOf(size));
+
+        if (arguments != null && arguments.isObject()) {
+            String name = arguments.path("name").asText(null);
+            if (StringUtils.hasText(name)) {
+                query.put("name", name.trim());
+            }
+            if (arguments.hasNonNull("status") && arguments.get("status").canConvertToInt()) {
+                query.put("status", String.valueOf(arguments.get("status").asInt()));
+            }
+            if (arguments.hasNonNull("type") && arguments.get("type").canConvertToInt()) {
+                query.put("type", String.valueOf(arguments.get("type").asInt()));
+            }
+            if (arguments.hasNonNull("maxStock") && arguments.get("maxStock").canConvertToInt()) {
+                int maxStock = arguments.get("maxStock").asInt();
+                if (maxStock > 0) {
+                    query.put("maxStock", String.valueOf(maxStock));
+                }
+            }
+        }
+        return couponCoreClient.get("/api/coupon/admin/template/page", query, context);
+    }
+
+    private static int readPositiveInt(JsonNode args, String field, int defaultVal, int maxVal) {
+        if (args == null || !args.hasNonNull(field) || !args.get(field).canConvertToInt()) {
+            return defaultVal;
+        }
+        int val = args.get(field).asInt();
+        if (val < 1) {
+            return defaultVal;
+        }
+        return Math.min(val, maxVal);
+    }
+}

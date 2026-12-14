@@ -5,7 +5,6 @@ import com.couponcopilot.ai.errorcode.AiErrorCode;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -15,13 +14,17 @@ import okhttp3.Response;
 import okhttp3.sse.EventSource;
 import okhttp3.sse.EventSourceListener;
 import okhttp3.sse.EventSources;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.io.InterruptedIOException;
 import java.net.SocketTimeoutException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -29,7 +32,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class OpenAiCompatibleLlmClient implements LlmClient {
 
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get("application/json; charset=utf-8");
@@ -38,6 +40,14 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     private final OkHttpClient okHttpClient;
     private final AiModelProperties properties;
     private final ObjectMapper objectMapper;
+
+    public OpenAiCompatibleLlmClient(@Qualifier("llmOkHttpClient") OkHttpClient okHttpClient,
+                                     AiModelProperties properties,
+                                     ObjectMapper objectMapper) {
+        this.okHttpClient = okHttpClient;
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+    }
 
     @Override
     public String getModelName() {
@@ -65,6 +75,8 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
         AtomicBoolean finished = new AtomicBoolean(false);
         AtomicBoolean cancelled = new AtomicBoolean(false);
+        // 按 index 聚合流式分片推送的 tool_calls（参数 JSON 可能被拆成多个 chunk）
+        Map<Integer, ToolCallAccumulator> toolCallAccumulators = new TreeMap<>();
 
         EventSource eventSource = EventSources.createFactory(okHttpClient)
                 .newEventSource(httpRequest, new EventSourceListener() {
@@ -75,21 +87,19 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                         }
                         String trimmed = data.trim();
                         if (DONE_MARKER.equals(trimmed)) {
-                            if (finished.compareAndSet(false, true)) {
-                                handler.onComplete();
-                            }
+                            finishStream(finished, toolCallAccumulators, handler);
                             source.cancel();
                             return;
                         }
 
-                        handleChunkJson(source, trimmed, finished, handler);
+                        handleChunkJson(source, trimmed, finished, toolCallAccumulators, handler);
                     }
 
                     @Override
                     public void onClosed(EventSource source) {
                         // 部分 OpenAI 兼容服务在结束时直接关闭流而不发送 [DONE]，此处兜底触发完成
-                        if (!cancelled.get() && finished.compareAndSet(false, true)) {
-                            handler.onComplete();
+                        if (!cancelled.get()) {
+                            finishStream(finished, toolCallAccumulators, handler);
                         }
                     }
 
@@ -122,9 +132,32 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         };
     }
 
+    private void finishStream(AtomicBoolean finished,
+                              Map<Integer, ToolCallAccumulator> accumulators,
+                              LlmStreamHandler handler) {
+        if (!finished.compareAndSet(false, true)) {
+            return;
+        }
+        if (!accumulators.isEmpty()) {
+            List<ToolCall> toolCalls = new ArrayList<>(accumulators.size());
+            for (Map.Entry<Integer, ToolCallAccumulator> entry : accumulators.entrySet()) {
+                ToolCall call = entry.getValue().toToolCall(entry.getKey());
+                if (call != null) {
+                    toolCalls.add(call);
+                }
+            }
+            if (!toolCalls.isEmpty()) {
+                handler.onToolCalls(toolCalls);
+                return;
+            }
+        }
+        handler.onComplete();
+    }
+
     private void handleChunkJson(EventSource source,
                                  String chunkJson,
                                  AtomicBoolean finished,
+                                 Map<Integer, ToolCallAccumulator> toolCallAccumulators,
                                  LlmStreamHandler handler) {
         try {
             JsonNode root = objectMapper.readTree(chunkJson);
@@ -145,8 +178,20 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 return;
             }
 
-            // 仅读取 delta.content；首包 role-only、思考模型 reasoning_content 及尾包 usage 均安全跳过
-            JsonNode contentNode = choices.get(0).path("delta").path("content");
+            JsonNode delta = choices.get(0).path("delta");
+
+            // 1. 聚合流式 tool_calls 分片
+            JsonNode toolCallsNode = delta.get("tool_calls");
+            if (toolCallsNode != null && toolCallsNode.isArray()) {
+                for (JsonNode item : toolCallsNode) {
+                    int index = item.path("index").asInt(0);
+                    ToolCallAccumulator acc = toolCallAccumulators.computeIfAbsent(index, k -> new ToolCallAccumulator());
+                    acc.merge(item);
+                }
+            }
+
+            // 2. 仅读取 delta.content；首包 role-only、思考模型 reasoning_content 及尾包 usage 均安全跳过
+            JsonNode contentNode = delta.path("content");
             if (contentNode.isTextual()) {
                 String deltaText = contentNode.asText();
                 if (!deltaText.isEmpty()) {
@@ -163,6 +208,10 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         body.put("model", properties.getModel());
         body.put("stream", true);
         body.put("messages", streamRequest.getMessages());
+        if (streamRequest.getTools() != null && !streamRequest.getTools().isEmpty()) {
+            body.put("tools", streamRequest.getTools());
+            body.put("tool_choice", "auto");
+        }
 
         Double temperature = streamRequest.getTemperature() != null
                 ? streamRequest.getTemperature()
@@ -207,5 +256,49 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             return errorCode.message() + "（上游 HTTP " + response.code() + "）";
         }
         return errorCode.message();
+    }
+
+    /**
+     * 负责把多个 SSE chunk 中的 tool_call 字段拼接成完整对象。
+     */
+    private static class ToolCallAccumulator {
+        private String id;
+        private String type = "function";
+        private String name;
+        private final StringBuilder arguments = new StringBuilder();
+
+        void merge(JsonNode node) {
+            if (node.hasNonNull("id") && StringUtils.hasText(node.get("id").asText())) {
+                this.id = node.get("id").asText();
+            }
+            if (node.hasNonNull("type") && StringUtils.hasText(node.get("type").asText())) {
+                this.type = node.get("type").asText();
+            }
+            JsonNode fn = node.get("function");
+            if (fn != null && fn.isObject()) {
+                if (fn.hasNonNull("name") && StringUtils.hasText(fn.get("name").asText())) {
+                    this.name = this.name == null ? fn.get("name").asText() : this.name + fn.get("name").asText();
+                }
+                if (fn.hasNonNull("arguments")) {
+                    this.arguments.append(fn.get("arguments").asText());
+                }
+            }
+        }
+
+        ToolCall toToolCall(int index) {
+            if (!StringUtils.hasText(name)) {
+                return null;
+            }
+            String resolvedId = StringUtils.hasText(id) ? id : "call_" + index;
+            String resolvedArgs = arguments.length() > 0 ? arguments.toString() : "{}";
+            return ToolCall.builder()
+                    .id(resolvedId)
+                    .type(type)
+                    .function(ToolCall.FunctionCall.builder()
+                            .name(name)
+                            .arguments(resolvedArgs)
+                            .build())
+                    .build();
+        }
     }
 }

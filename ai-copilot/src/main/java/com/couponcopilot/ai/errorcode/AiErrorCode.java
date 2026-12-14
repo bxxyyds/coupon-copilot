@@ -9,13 +9,15 @@ public enum AiErrorCode implements IErrorCode {
 
     // ========== B: AI 服务容量与业务状态 ==========
     AI_BUSY("B000401", "当前 AI 对话请求过多，请稍后再试"),
+    AI_MAX_ITERATIONS_EXCEEDED("B000402", "工具调用轮次超过上限，已自动中止"),
 
     // ========== C: 下游大模型服务异常 ==========
     AI_CONFIG_MISSING("C000101", "大模型服务未配置，请先设置 AI_PRIMARY_BASE_URL / AI_PRIMARY_API_KEY / AI_PRIMARY_MODEL"),
     AI_AUTH_FAILED("C000102", "大模型鉴权失败，请检查 API Key 是否有效"),
     AI_RATE_LIMITED("C000103", "大模型请求触发限流，请稍后再试"),
     AI_MODEL_CALL_ERROR("C000104", "大模型调用失败，请稍后重试"),
-    AI_MODEL_TIMEOUT("C000105", "大模型响应超时，请稍后重试");
+    AI_MODEL_TIMEOUT("C000105", "大模型响应超时，请稍后重试"),
+    AI_TOOL_TIMEOUT("C000106", "业务工具调用超时，请稍后重试");
 
     private final String code;
     private final String message;
