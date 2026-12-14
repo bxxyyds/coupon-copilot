@@ -1,14 +1,19 @@
 package com.couponcopilot.ai.controller;
 
+import com.couponcopilot.ai.dao.entity.AiActionConfirmDO;
+import com.couponcopilot.ai.dto.resp.AiActionConfirmResp;
 import com.couponcopilot.ai.errorcode.AiErrorCode;
 import com.couponcopilot.ai.llm.LlmClient;
 import com.couponcopilot.ai.llm.LlmStreamHandler;
 import com.couponcopilot.ai.llm.LlmStreamRequest;
 import com.couponcopilot.ai.llm.ToolCall;
+import com.couponcopilot.ai.service.AiActionConfirmService;
+import com.couponcopilot.ai.tool.AgentTool;
 import com.couponcopilot.ai.tool.CouponCoreClient;
 import com.couponcopilot.ai.tool.ToolExecutionContext;
 import com.couponcopilot.common.context.UserContext;
 import com.couponcopilot.common.result.Result;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
@@ -21,6 +26,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -57,6 +63,9 @@ class AiChatControllerTest {
 
     @MockitoBean
     private CouponCoreClient couponCoreClient;
+
+    @MockitoBean
+    private AiActionConfirmService actionConfirmService;
 
     @AfterEach
     void tearDown() {
@@ -302,5 +311,90 @@ class AiChatControllerTest {
         verify(couponCoreClient, never()).get(any(), any(), any());
         verify(couponCoreClient, never()).post(any(), any(), any());
         assertNull(UserContext.get());
+    }
+
+    @Test
+    void shouldEmitConfirmRequiredEventForWriteToolWithoutExecutingCore() throws Exception {
+        when(llmClient.getModelName()).thenReturn("qwen3.5:9b");
+        when(actionConfirmService.createPendingAction(any(), any(AgentTool.class), any(JsonNode.class), any(ToolExecutionContext.class)))
+                .thenReturn(AiActionConfirmDO.builder()
+                        .id(88001L)
+                        .toolName("increase_coupon_stock")
+                        .argumentsJson("{\"templateId\":123,\"delta\":500}")
+                        .summaryText("确认为店铺 1001 的优惠券模板 123 增发 500 张库存？")
+                        .status(AiActionConfirmDO.STATUS_PENDING)
+                        .expireTime(LocalDateTime.now().plusMinutes(5))
+                        .build());
+
+        AtomicInteger round = new AtomicInteger(0);
+        doAnswer(invocation -> {
+            LlmStreamHandler handler = invocation.getArgument(1);
+            if (round.incrementAndGet() == 1) {
+                handler.onToolCalls(List.of(ToolCall.builder()
+                        .id("call_write_1")
+                        .function(ToolCall.FunctionCall.builder()
+                                .name("increase_coupon_stock")
+                                .arguments("{\"templateId\":123,\"delta\":500}")
+                                .build())
+                        .build()));
+            } else {
+                handler.onDelta("已为您生成补库存确认卡片，请点击确认执行。");
+                handler.onComplete();
+            }
+            return (Runnable) () -> {};
+        }).when(llmClient).streamChat(any(LlmStreamRequest.class), any(LlmStreamHandler.class));
+
+        MvcResult mvcResult = mockMvc.perform(post("/api/ai/chat/stream")
+                        .header("X-Role", "MERCHANT")
+                        .header("X-Shop-Id", "1001")
+                        .header("X-User-Id", "2001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"message\":\"给模板123补500库存\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        MvcResult completed = mockMvc.perform(asyncDispatch(mvcResult))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String body = completed.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(body.contains("event:confirm_required"));
+        assertTrue(body.contains("\"actionId\":\"88001\""));
+        assertTrue(body.contains("increase_coupon_stock"));
+        assertTrue(body.contains("event:done"));
+        // 关键 HITL 断言：对话阶段绝不自动调用 coupon-core 写库
+        verify(couponCoreClient, never()).post(any(), any(), any());
+    }
+
+    @Test
+    void shouldExposeConfirmAndRejectActionEndpoints() throws Exception {
+        when(actionConfirmService.confirmAction(88001L)).thenReturn(AiActionConfirmResp.builder()
+                .actionId("88001")
+                .toolName("increase_coupon_stock")
+                .status(AiActionConfirmDO.STATUS_EXECUTED)
+                .duplicate(false)
+                .build());
+        when(actionConfirmService.rejectAction(88002L)).thenReturn(AiActionConfirmResp.builder()
+                .actionId("88002")
+                .toolName("terminate_coupon_template")
+                .status(AiActionConfirmDO.STATUS_REJECTED)
+                .duplicate(false)
+                .build());
+
+        mockMvc.perform(post("/api/ai/action/88001/confirm")
+                        .header("X-Role", "MERCHANT")
+                        .header("X-Shop-Id", "1001")
+                        .header("X-User-Id", "2001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0"))
+                .andExpect(jsonPath("$.data.status").value("EXECUTED"));
+
+        mockMvc.perform(post("/api/ai/action/88002/reject")
+                        .header("X-Role", "MERCHANT")
+                        .header("X-Shop-Id", "1001")
+                        .header("X-User-Id", "2001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0"))
+                .andExpect(jsonPath("$.data.status").value("REJECTED"));
     }
 }

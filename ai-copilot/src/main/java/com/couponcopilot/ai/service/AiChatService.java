@@ -2,6 +2,7 @@ package com.couponcopilot.ai.service;
 
 import com.couponcopilot.ai.config.AiAgentProperties;
 import com.couponcopilot.ai.config.AiModelProperties;
+import com.couponcopilot.ai.dao.entity.AiActionConfirmDO;
 import com.couponcopilot.ai.dto.req.ChatStreamReqDTO;
 import com.couponcopilot.ai.errorcode.AiErrorCode;
 import com.couponcopilot.ai.llm.ChatMessage;
@@ -51,6 +52,7 @@ public class AiChatService {
     private final AiModelProperties modelProperties;
     private final AiAgentProperties agentProperties;
     private final ToolRegistry toolRegistry;
+    private final AiActionConfirmService actionConfirmService;
     private final ThreadPoolExecutor aiSseExecutor;
     private final ObjectMapper objectMapper;
 
@@ -58,12 +60,14 @@ public class AiChatService {
                          AiModelProperties modelProperties,
                          AiAgentProperties agentProperties,
                          ToolRegistry toolRegistry,
+                         AiActionConfirmService actionConfirmService,
                          @Qualifier("aiSseExecutor") ThreadPoolExecutor aiSseExecutor,
                          ObjectMapper objectMapper) {
         this.llmClient = llmClient;
         this.modelProperties = modelProperties;
         this.agentProperties = agentProperties;
         this.toolRegistry = toolRegistry;
+        this.actionConfirmService = actionConfirmService;
         this.aiSseExecutor = aiSseExecutor;
         this.objectMapper = objectMapper;
     }
@@ -191,11 +195,25 @@ public class AiChatService {
                 sendEvent(emitter, emitterClosed, upstreamCancelRef, "tool_call", runningEvent);
 
                 long toolStart = System.nanoTime();
-                ToolExecOutcome execOutcome = executeSingleTool(toolName, rawArgs, toolContext);
+                ToolExecOutcome execOutcome = executeSingleTool(sessionId, toolName, rawArgs, toolContext);
                 long toolDurationMs = elapsedMs(toolStart);
 
+                if (execOutcome.pendingAction != null) {
+                    AiActionConfirmDO pending = execOutcome.pendingAction;
+                    Map<String, Object> confirmCard = new LinkedHashMap<>();
+                    confirmCard.put("actionId", String.valueOf(pending.getId()));
+                    confirmCard.put("toolName", pending.getToolName());
+                    confirmCard.put("arguments", parseJsonSafely(pending.getArgumentsJson()));
+                    confirmCard.put("summaryText", pending.getSummaryText());
+                    confirmCard.put("status", pending.getStatus());
+                    confirmCard.put("expireTime", pending.getExpireTime());
+                    sendEvent(emitter, emitterClosed, upstreamCancelRef, "confirm_required", confirmCard);
+                }
+
                 Map<String, Object> completedEvent = new LinkedHashMap<>();
-                completedEvent.put("status", execOutcome.rejected ? "rejected" : "completed");
+                String toolEventStatus = execOutcome.rejected ? "rejected"
+                        : (execOutcome.pendingAction != null ? "pending_confirm" : "completed");
+                completedEvent.put("status", toolEventStatus);
                 completedEvent.put("toolName", toolName);
                 completedEvent.put("durationMs", toolDurationMs);
                 sendEvent(emitter, emitterClosed, upstreamCancelRef, "tool_call", completedEvent);
@@ -282,7 +300,10 @@ public class AiChatService {
         return new RoundOutcome(assistantText.toString(), toolCallsRef.get(), null, null);
     }
 
-    private ToolExecOutcome executeSingleTool(String toolName, String rawArgs, ToolExecutionContext context) {
+    private ToolExecOutcome executeSingleTool(String sessionId,
+                                              String toolName,
+                                              String rawArgs,
+                                              ToolExecutionContext context) {
         Optional<AgentTool> toolOpt = toolRegistry.findByName(toolName);
         if (toolOpt.isEmpty()) {
             log.warn("LLM requested unknown tool: {}", toolName);
@@ -311,11 +332,41 @@ public class AiChatService {
                     "{\"code\":\"A000100\",\"message\":\"工具参数不是合法 JSON，请修正参数格式后重试\"}");
         }
 
+        // 高危写操作强制 HITL 拦截：绝不直接写库，先校验参数再落库 PENDING 并推送确认卡片
+        if (tool.requiresConfirmation()) {
+            String validationErr = tool.validateArguments(argsNode, context);
+            if (validationErr != null) {
+                return ToolExecOutcome.completed(
+                        "{\"code\":\"A000001\",\"message\":\"" + escapeJson(validationErr) + "\"}");
+            }
+            try {
+                AiActionConfirmDO pending = actionConfirmService.createPendingAction(sessionId, tool, argsNode, context);
+                String feedback = "{\"status\":\"PENDING_CONFIRMATION\",\"actionId\":\"" + pending.getId()
+                        + "\",\"summaryText\":\"" + escapeJson(pending.getSummaryText())
+                        + "\",\"message\":\"已生成人工确认卡片，等待用户在界面点击确认，请简洁提示用户核对卡片信息并确认。\"}";
+                return ToolExecOutcome.pending(feedback, pending);
+            } catch (Exception ex) {
+                log.error("Failed to create HITL pending record for tool={}", toolName, ex);
+                return ToolExecOutcome.completed("{\"code\":\"B000001\",\"message\":\"创建人工确认单失败，请稍后重试\"}");
+            }
+        }
+
         try {
             return ToolExecOutcome.completed(tool.execute(argsNode, context));
         } catch (Exception ex) {
             log.error("Unexpected error executing tool={}", toolName, ex);
             return ToolExecOutcome.completed("{\"code\":\"B000001\",\"message\":\"工具执行内部异常\"}");
+        }
+    }
+
+    private Object parseJsonSafely(String json) {
+        if (!StringUtils.hasText(json)) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readTree(json);
+        } catch (Exception ex) {
+            return json;
         }
     }
 
@@ -447,13 +498,17 @@ public class AiChatService {
         }
     }
 
-    private record ToolExecOutcome(String resultJson, boolean rejected) {
+    private record ToolExecOutcome(String resultJson, boolean rejected, AiActionConfirmDO pendingAction) {
         static ToolExecOutcome completed(String json) {
-            return new ToolExecOutcome(json, false);
+            return new ToolExecOutcome(json, false, null);
         }
 
         static ToolExecOutcome rejected(String json) {
-            return new ToolExecOutcome(json, true);
+            return new ToolExecOutcome(json, true, null);
+        }
+
+        static ToolExecOutcome pending(String json, AiActionConfirmDO pendingAction) {
+            return new ToolExecOutcome(json, false, pendingAction);
         }
     }
 }

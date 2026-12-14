@@ -18,4 +18,9 @@ public class ToolExecutionContext {
     private UserInfo userInfo;
 
     private String traceId;
+
+    /**
+     * 下游写接口透传的唯一幂等键（HITL 确认执行时必填）。
+     */
+    private String idempotentKey;
 }

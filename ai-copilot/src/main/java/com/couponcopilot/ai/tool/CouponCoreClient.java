@@ -31,6 +31,7 @@ import java.util.Map;
 @Component
 public class CouponCoreClient {
 
+    public static final String HEADER_IDEMPOTENT_KEY = "X-Idempotent-Key";
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get("application/json; charset=utf-8");
 
     private final OkHttpClient toolOkHttpClient;
@@ -109,6 +110,9 @@ public class CouponCoreClient {
         }
         if (StringUtils.hasText(context.getTraceId())) {
             builder.addHeader(TraceIdFilter.TRACE_ID_HEADER, context.getTraceId());
+        }
+        if (StringUtils.hasText(context.getIdempotentKey())) {
+            builder.addHeader(HEADER_IDEMPOTENT_KEY, context.getIdempotentKey());
         }
         UserInfo userInfo = context.getUserInfo();
         if (userInfo != null) {

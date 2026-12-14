@@ -32,6 +32,27 @@ public interface AgentTool {
     Map<String, Object> parametersSchema();
 
     /**
+     * 是否为高危写操作（需要经过 HITL 人工二次确认，禁止由大模型直接执行）。
+     */
+    default boolean requiresConfirmation() {
+        return false;
+    }
+
+    /**
+     * 写工具落库 PENDING 前的前置参数校验；返回 null 表示合法，返回错误文案表示缺参/非法（将反馈给模型继续补全）。
+     */
+    default String validateArguments(JsonNode arguments, ToolExecutionContext context) {
+        return null;
+    }
+
+    /**
+     * 生成展示在人工确认卡片上的可读中文摘要。
+     */
+    default String buildConfirmSummary(JsonNode arguments, ToolExecutionContext context) {
+        return "确认执行操作：" + name();
+    }
+
+    /**
      * 执行工具并返回结构化 JSON 字符串给大模型。
      */
     String execute(JsonNode arguments, ToolExecutionContext context);

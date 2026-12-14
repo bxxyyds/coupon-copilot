@@ -63,3 +63,25 @@ CREATE TABLE IF NOT EXISTS t_coupon_settlement (
     UNIQUE KEY uk_order_id (order_id),
     KEY idx_user_coupon (user_id, user_coupon_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='优惠券结算单表';
+
+-- 4. AI 高危写操作人工确认状态机表（Step 16 引入）
+CREATE TABLE IF NOT EXISTS t_ai_action_confirm (
+    id             BIGINT       NOT NULL COMMENT '雪花算法主键ID',
+    session_id     VARCHAR(64)  NOT NULL COMMENT '会话ID',
+    user_id        BIGINT       NOT NULL COMMENT '发起用户ID',
+    shop_id        BIGINT       NULL     COMMENT '店铺ID（商家操作必填，买家操作为空）',
+    role_type      VARCHAR(16)  NOT NULL COMMENT '角色：MERCHANT / CUSTOMER',
+    tool_name      VARCHAR(64)  NOT NULL COMMENT '目标写工具名',
+    arguments_json JSON         NOT NULL COMMENT '落库待执行工具参数JSON（防参数漂移）',
+    summary_text   VARCHAR(512) NOT NULL COMMENT '展示给用户核对的中文摘要',
+    idempotent_key VARCHAR(64)  NOT NULL COMMENT '下游透传幂等键',
+    status         VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/EXECUTING/EXECUTED/FAILED/REJECTED/EXPIRED',
+    result_json    JSON         NULL     COMMENT '执行结果JSON',
+    expire_time    DATETIME     NOT NULL COMMENT '确认卡片过期时间',
+    create_time    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_idempotent_key (idempotent_key),
+    KEY idx_user_session (user_id, session_id, status),
+    KEY idx_status_expire (status, expire_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI高危写操作人工确认表';

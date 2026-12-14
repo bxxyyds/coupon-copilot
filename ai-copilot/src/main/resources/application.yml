@@ -8,9 +8,22 @@ spring:
     import:
       - optional:file:.env[.properties]
       - optional:file:../.env[.properties]
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:coupon_copilot}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_ROOT_PASSWORD:}
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: assign_id
 
 ai:
   model:
@@ -26,6 +39,7 @@ ai:
     core-base-url: ${COUPON_CORE_BASE_URL:http://127.0.0.1:8081}
     max-iterations: ${AI_AGENT_MAX_ITERATIONS:5}
     tool-timeout-seconds: ${AI_AGENT_TOOL_TIMEOUT_SECONDS:5}
+    confirm-expire-minutes: ${AI_AGENT_CONFIRM_EXPIRE_MINUTES:5}
 
 springdoc:
   api-docs:
