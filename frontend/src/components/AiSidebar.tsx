@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
   confirmAiAction,
   listAiSessionMessages,
@@ -364,8 +366,46 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
                 </div>
               )}
 
-              {/* 正文 */}
-              {msg.content && <div className="whitespace-pre-wrap break-words">{msg.content}</div>}
+              {/* 正文：用户消息纯文本，AI 回复支持 Markdown 标题/加粗/列表/表格渲染 */}
+              {msg.content &&
+                (msg.role === 'user' ? (
+                  <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+                ) : (
+                  <div className="space-y-2 break-words text-sm leading-relaxed">
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      components={{
+                        h1: ({ children }) => <h1 className="text-base font-bold text-slate-900">{children}</h1>,
+                        h2: ({ children }) => <h2 className="text-sm font-bold text-slate-900">{children}</h2>,
+                        h3: ({ children }) => <h3 className="text-sm font-semibold text-slate-900">{children}</h3>,
+                        p: ({ children }) => <p className="whitespace-pre-wrap">{children}</p>,
+                        ul: ({ children }) => <ul className="list-disc space-y-1 pl-4">{children}</ul>,
+                        ol: ({ children }) => <ol className="list-decimal space-y-1 pl-4">{children}</ol>,
+                        code: ({ children }) => (
+                          <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-xs text-slate-800">
+                            {children}
+                          </code>
+                        ),
+                        table: ({ children }) => (
+                          <div className="my-2 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                            <table className="min-w-full border-collapse text-left text-xs">{children}</table>
+                          </div>
+                        ),
+                        thead: ({ children }) => <thead className="bg-slate-100 text-slate-700">{children}</thead>,
+                        th: ({ children }) => (
+                          <th className="whitespace-nowrap border-b border-slate-200 px-2.5 py-1.5 font-semibold">
+                            {children}
+                          </th>
+                        ),
+                        td: ({ children }) => (
+                          <td className="border-b border-slate-100 px-2.5 py-1.5 text-slate-700">{children}</td>
+                        ),
+                      }}
+                    >
+                      {msg.content}
+                    </ReactMarkdown>
+                  </div>
+                ))}
 
               {/* 错误提示 */}
               {msg.error && (
