@@ -1,7 +1,11 @@
 package com.couponcopilot.ai.tool;
 
+import com.couponcopilot.ai.errorcode.AiErrorCode;
+import com.couponcopilot.common.context.UserInfo;
+import com.couponcopilot.common.context.UserRole;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -9,10 +13,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 只读工具 3：根据购物车商品清单试算 C 端买家的最优可用券与不可用凑单差额。
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class CalculateBestCouponTool implements AgentTool {
@@ -22,6 +28,11 @@ public class CalculateBestCouponTool implements AgentTool {
     @Override
     public String name() {
         return "calculate_best_coupon";
+    }
+
+    @Override
+    public Set<UserRole> allowedRoles() {
+        return Set.of(UserRole.CUSTOMER);
     }
 
     @Override
@@ -58,6 +69,19 @@ public class CalculateBestCouponTool implements AgentTool {
 
     @Override
     public String execute(JsonNode arguments, ToolExecutionContext context) {
+        UserInfo userInfo = context != null ? context.getUserInfo() : null;
+        if (userInfo == null || userInfo.getRole() != UserRole.CUSTOMER || userInfo.getUserId() == null) {
+            return "{\"code\":\"" + AiErrorCode.AI_IDENTITY_INCOMPLETE.code()
+                    + "\",\"message\":\"试算最优优惠券需要有效的 CUSTOMER 角色及 X-User-Id 请求头\"}";
+        }
+
+        // 买家归属身份严格来自服务端 X-User-Id，忽略模型夹带的 userId（shopId 仅作目标结算店铺过滤条件）
+        if (arguments != null && arguments.has("userId")) {
+            log.warn("Security guard ignored spoofed userId arg in calculate_best_coupon: userIdArg={}, realUserId={}",
+                    arguments.path("userId").asText(null),
+                    userInfo.getUserId());
+        }
+
         if (arguments == null || !arguments.has("items") || !arguments.get("items").isArray()
                 || arguments.get("items").isEmpty()) {
             return "{\"code\":\"A000001\",\"message\":\"items 购物车商品清单不能为空，每项需包含 goodsCode、unitPrice、quantity\"}";

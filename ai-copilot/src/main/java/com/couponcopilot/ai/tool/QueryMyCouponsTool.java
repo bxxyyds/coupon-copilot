@@ -1,16 +1,22 @@
 package com.couponcopilot.ai.tool;
 
+import com.couponcopilot.ai.errorcode.AiErrorCode;
+import com.couponcopilot.common.context.UserInfo;
+import com.couponcopilot.common.context.UserRole;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 只读工具 2：查询当前 C 端买家的卡包优惠券列表。
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class QueryMyCouponsTool implements AgentTool {
@@ -23,6 +29,11 @@ public class QueryMyCouponsTool implements AgentTool {
     @Override
     public String name() {
         return "query_my_coupons";
+    }
+
+    @Override
+    public Set<UserRole> allowedRoles() {
+        return Set.of(UserRole.CUSTOMER);
     }
 
     @Override
@@ -46,6 +57,20 @@ public class QueryMyCouponsTool implements AgentTool {
 
     @Override
     public String execute(JsonNode arguments, ToolExecutionContext context) {
+        UserInfo userInfo = context != null ? context.getUserInfo() : null;
+        if (userInfo == null || userInfo.getRole() != UserRole.CUSTOMER || userInfo.getUserId() == null) {
+            return "{\"code\":\"" + AiErrorCode.AI_IDENTITY_INCOMPLETE.code()
+                    + "\",\"message\":\"查询个人卡包需要有效的 CUSTOMER 角色及 X-User-Id 请求头\"}";
+        }
+
+        // 防跨用户越权：严格忽略模型参数中伪造的 userId / shopId，身份一律由服务端 UserContext 注入
+        if (arguments != null && (arguments.has("userId") || arguments.has("shopId"))) {
+            log.warn("Security guard ignored spoofed identity args in query_my_coupons: userIdArg={}, shopIdArg={}, realUserId={}",
+                    arguments.path("userId").asText(null),
+                    arguments.path("shopId").asText(null),
+                    userInfo.getUserId());
+        }
+
         Map<String, String> query = new LinkedHashMap<>();
         int current = readPositiveInt(arguments, "current", 1, Integer.MAX_VALUE);
         int size = readPositiveInt(arguments, "size", DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);

@@ -7,6 +7,10 @@ import com.couponcopilot.common.errorcode.IErrorCode;
  */
 public enum AiErrorCode implements IErrorCode {
 
+    // ========== A: AI 请求与权限校验 ==========
+    AI_IDENTITY_INCOMPLETE("A000401", "缺少必要的身份请求头信息"),
+    AI_TOOL_FORBIDDEN("A000403", "当前角色无权调用该工具"),
+
     // ========== B: AI 服务容量与业务状态 ==========
     AI_BUSY("B000401", "当前 AI 对话请求过多，请稍后再试"),
     AI_MAX_ITERATIONS_EXCEEDED("B000402", "工具调用轮次超过上限，已自动中止"),

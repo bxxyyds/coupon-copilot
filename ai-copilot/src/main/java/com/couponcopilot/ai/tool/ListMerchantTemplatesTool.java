@@ -1,17 +1,23 @@
 package com.couponcopilot.ai.tool;
 
+import com.couponcopilot.ai.errorcode.AiErrorCode;
+import com.couponcopilot.common.context.UserInfo;
+import com.couponcopilot.common.context.UserRole;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 只读工具 1：查询 B 端商家优惠券模板列表（支持名称模糊搜、状态、券类型及低库存筛选）。
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class ListMerchantTemplatesTool implements AgentTool {
@@ -24,6 +30,11 @@ public class ListMerchantTemplatesTool implements AgentTool {
     @Override
     public String name() {
         return "list_merchant_templates";
+    }
+
+    @Override
+    public Set<UserRole> allowedRoles() {
+        return Set.of(UserRole.MERCHANT);
     }
 
     @Override
@@ -50,6 +61,20 @@ public class ListMerchantTemplatesTool implements AgentTool {
 
     @Override
     public String execute(JsonNode arguments, ToolExecutionContext context) {
+        UserInfo userInfo = context != null ? context.getUserInfo() : null;
+        if (userInfo == null || userInfo.getRole() != UserRole.MERCHANT || userInfo.getShopId() == null) {
+            return "{\"code\":\"" + AiErrorCode.AI_IDENTITY_INCOMPLETE.code()
+                    + "\",\"message\":\"查询商家券模板需要有效的 MERCHANT 角色及 X-Shop-Id 请求头\"}";
+        }
+
+        // 防跨店越权：严格忽略模型参数中伪造的 shopId / userId，身份一律由服务端 UserContext 注入
+        if (arguments != null && (arguments.has("shopId") || arguments.has("userId"))) {
+            log.warn("Security guard ignored spoofed identity args in list_merchant_templates: shopIdArg={}, userIdArg={}, realShopId={}",
+                    arguments.path("shopId").asText(null),
+                    arguments.path("userId").asText(null),
+                    userInfo.getShopId());
+        }
+
         Map<String, String> query = new LinkedHashMap<>();
         int current = readPositiveInt(arguments, "current", 1, Integer.MAX_VALUE);
         int size = readPositiveInt(arguments, "size", DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);

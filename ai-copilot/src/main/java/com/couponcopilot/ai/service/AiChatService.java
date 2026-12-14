@@ -127,7 +127,9 @@ public class AiChatService {
                 Map.of("stage", "chat", "message", "正在思考..."));
 
         int maxIterations = Math.max(1, agentProperties.getMaxIterations());
-        List<Map<String, Object>> toolDefs = toolRegistry.listOpenAiToolDefinitions();
+        UserRole currentRole = toolContext.getUserInfo() != null ? toolContext.getUserInfo().getRole() : null;
+        // 发给大模型前按 X-Role 做角色级工具硬裁剪，防止跨端暴露工具 Schema
+        List<Map<String, Object>> toolDefs = toolRegistry.listOpenAiToolDefinitions(currentRole);
 
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
             if (emitterClosed.get()) {
@@ -189,16 +191,16 @@ public class AiChatService {
                 sendEvent(emitter, emitterClosed, upstreamCancelRef, "tool_call", runningEvent);
 
                 long toolStart = System.nanoTime();
-                String toolResultJson = executeSingleTool(toolName, rawArgs, toolContext);
+                ToolExecOutcome execOutcome = executeSingleTool(toolName, rawArgs, toolContext);
                 long toolDurationMs = elapsedMs(toolStart);
 
                 Map<String, Object> completedEvent = new LinkedHashMap<>();
-                completedEvent.put("status", "completed");
+                completedEvent.put("status", execOutcome.rejected ? "rejected" : "completed");
                 completedEvent.put("toolName", toolName);
                 completedEvent.put("durationMs", toolDurationMs);
                 sendEvent(emitter, emitterClosed, upstreamCancelRef, "tool_call", completedEvent);
 
-                conversation.add(ChatMessage.toolResult(toolCall.getId(), toolName, toolResultJson));
+                conversation.add(ChatMessage.toolResult(toolCall.getId(), toolName, execOutcome.resultJson));
             }
         }
     }
@@ -280,11 +282,23 @@ public class AiChatService {
         return new RoundOutcome(assistantText.toString(), toolCallsRef.get(), null, null);
     }
 
-    private String executeSingleTool(String toolName, String rawArgs, ToolExecutionContext context) {
+    private ToolExecOutcome executeSingleTool(String toolName, String rawArgs, ToolExecutionContext context) {
         Optional<AgentTool> toolOpt = toolRegistry.findByName(toolName);
         if (toolOpt.isEmpty()) {
             log.warn("LLM requested unknown tool: {}", toolName);
-            return "{\"code\":\"A000404\",\"message\":\"未找到名为 " + escapeJson(toolName) + " 的工具\"}";
+            return ToolExecOutcome.completed(
+                    "{\"code\":\"A000404\",\"message\":\"未找到名为 " + escapeJson(toolName) + " 的工具\"}");
+        }
+
+        // 纵深防御：即使模型通过 Prompt 注入或幻觉强行调用隐藏工具，执行期二次鉴权仍严格拦截
+        UserRole currentRole = context != null && context.getUserInfo() != null
+                ? context.getUserInfo().getRole()
+                : null;
+        AgentTool tool = toolOpt.get();
+        if (!toolRegistry.isAllowed(tool, currentRole)) {
+            log.warn("Security guard blocked unauthorized tool call: role={}, tool={}", currentRole, toolName);
+            return ToolExecOutcome.rejected("{\"code\":\"" + AiErrorCode.AI_TOOL_FORBIDDEN.code()
+                    + "\",\"message\":\"当前角色无权调用工具 " + escapeJson(toolName) + "\"}");
         }
 
         JsonNode argsNode;
@@ -293,14 +307,15 @@ public class AiChatService {
             argsNode = objectMapper.readTree(json);
         } catch (JsonProcessingException ex) {
             log.warn("Invalid JSON arguments for tool={}: {}", toolName, ex.getOriginalMessage());
-            return "{\"code\":\"A000100\",\"message\":\"工具参数不是合法 JSON，请修正参数格式后重试\"}";
+            return ToolExecOutcome.completed(
+                    "{\"code\":\"A000100\",\"message\":\"工具参数不是合法 JSON，请修正参数格式后重试\"}");
         }
 
         try {
-            return toolOpt.get().execute(argsNode, context);
+            return ToolExecOutcome.completed(tool.execute(argsNode, context));
         } catch (Exception ex) {
             log.error("Unexpected error executing tool={}", toolName, ex);
-            return "{\"code\":\"B000001\",\"message\":\"工具执行内部异常\"}";
+            return ToolExecOutcome.completed("{\"code\":\"B000001\",\"message\":\"工具执行内部异常\"}");
         }
     }
 
@@ -429,6 +444,16 @@ public class AiChatService {
     private record RoundOutcome(String assistantText, List<ToolCall> toolCalls, String errorCode, String errorMessage) {
         static RoundOutcome error(String code, String msg) {
             return new RoundOutcome("", null, code, msg);
+        }
+    }
+
+    private record ToolExecOutcome(String resultJson, boolean rejected) {
+        static ToolExecOutcome completed(String json) {
+            return new ToolExecOutcome(json, false);
+        }
+
+        static ToolExecOutcome rejected(String json) {
+            return new ToolExecOutcome(json, true);
         }
     }
 }
