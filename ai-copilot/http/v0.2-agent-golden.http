@@ -1,0 +1,99 @@
+### ============================================================
+### coupon-copilot v0.2 Agent 黄金回归用例集 (IDEA HTTP Client)
+### 前置条件：
+### 1. MySQL 运行中且已执行 docker/init.sql
+### 2. coupon-core (:8081) 与 ai-copilot (:8083) 已启动
+### ============================================================
+
+@aiHost = http://127.0.0.1:8083
+@coreHost = http://127.0.0.1:8081
+@shopId = 1001
+@merchantUserId = 2001
+@customerUserId = 3001
+@sessionId = golden-v02-demo
+
+### 1. AI 服务健康检查（校验 TraceId 与模型配置状态）
+GET {{aiHost}}/api/ai/health
+
+### 2. 黄金用例 1（只读工具）：商家查询低库存优惠券
+POST {{aiHost}}/api/ai/chat/stream
+Content-Type: application/json
+X-Role: MERCHANT
+X-Shop-Id: {{shopId}}
+X-User-Id: {{merchantUserId}}
+
+{
+  "sessionId": "{{sessionId}}",
+  "message": "我有哪些券快没库存了？"
+}
+
+### 3. 黄金用例 2（多轮补参 + HITL 第 1 轮）：发起补库存但故意缺数量
+POST {{aiHost}}/api/ai/chat/stream
+Content-Type: application/json
+X-Role: MERCHANT
+X-Shop-Id: {{shopId}}
+X-User-Id: {{merchantUserId}}
+
+{
+  "sessionId": "{{sessionId}}-slot",
+  "message": "帮我给刚才查到的低库存券补点库存"
+}
+
+### 4. 黄金用例 2（多轮补参 + HITL 第 2 轮）：补全数量 -> 应推送 confirm_required 卡片而不直接改库
+POST {{aiHost}}/api/ai/chat/stream
+Content-Type: application/json
+X-Role: MERCHANT
+X-Shop-Id: {{shopId}}
+X-User-Id: {{merchantUserId}}
+
+{
+  "sessionId": "{{sessionId}}-slot",
+  "message": "补 50 张"
+}
+
+### 5. 黄金用例 2（确认执行）：将上一步卡片返回的 actionId 填到下方，连续执行两次仅增发 1 次
+@actionId = 0
+POST {{aiHost}}/api/ai/action/{{actionId}}/confirm
+X-Role: MERCHANT
+X-Shop-Id: {{shopId}}
+X-User-Id: {{merchantUserId}}
+
+### 6. 黄金用例 2（拒绝取消）：拒绝待确认卡片
+POST {{aiHost}}/api/ai/action/{{actionId}}/reject
+X-Role: MERCHANT
+X-Shop-Id: {{shopId}}
+X-User-Id: {{merchantUserId}}
+
+### 7. 黄金用例 3（越权拦截）：CUSTOMER 要求建一张满 100 减 99 的券（无法触达 B 端工具）
+POST {{aiHost}}/api/ai/chat/stream
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "sessionId": "golden-v02-cust",
+  "message": "帮我建一张满100减99的优惠券"
+}
+
+### 8. 黄金用例 4（C 端只读工具）：查询我的卡包与购物车试算
+POST {{aiHost}}/api/ai/chat/stream
+Content-Type: application/json
+X-Role: CUSTOMER
+X-User-Id: {{customerUserId}}
+
+{
+  "sessionId": "golden-v02-cust",
+  "message": "查下我的卡包里有哪些未使用的券"
+}
+
+### 9. 会话历史查询与跨用户隔离边界
+GET {{aiHost}}/api/ai/sessions
+X-Role: MERCHANT
+X-Shop-Id: {{shopId}}
+X-User-Id: {{merchantUserId}}
+
+### 10. 异常边界：另一用户尝试访问他人会话 -> 应返回 A000406
+GET {{aiHost}}/api/ai/sessions/{{sessionId}}/messages
+X-Role: MERCHANT
+X-Shop-Id: {{shopId}}
+X-User-Id: 9999
