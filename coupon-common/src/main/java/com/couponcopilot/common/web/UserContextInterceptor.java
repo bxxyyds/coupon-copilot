@@ -8,13 +8,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
-import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.AsyncHandlerInterceptor;
 
 /**
- * 从 HTTP Header 解析轻量身份并写入 UserContext，在请求彻底完成后清理 ThreadLocal。
+ * 从 HTTP Header 解析轻量身份并写入 UserContext，在请求彻底完成（或进入异步处理）时清理 ThreadLocal。
  */
 @Component
-public class UserContextInterceptor implements HandlerInterceptor {
+public class UserContextInterceptor implements AsyncHandlerInterceptor {
 
     public static final String HEADER_ROLE = "X-Role";
     public static final String HEADER_USER_ID = "X-User-Id";
@@ -43,6 +43,12 @@ public class UserContextInterceptor implements HandlerInterceptor {
                 .shopId(shopId)
                 .build());
         return true;
+    }
+
+    @Override
+    public void afterConcurrentHandlingStarted(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        // SseEmitter 等异步请求释放初始 Servlet 线程时立即清理，避免线程复用造成身份串扰
+        UserContext.clear();
     }
 
     @Override

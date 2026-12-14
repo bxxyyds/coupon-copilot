@@ -15,6 +15,7 @@
     <modules>
         <module>coupon-common</module>
         <module>coupon-core</module>
+        <module>ai-copilot</module>
     </modules>
 
     <properties>
@@ -27,6 +28,7 @@
         <mybatis-plus.version>3.5.14</mybatis-plus.version>
         <knife4j.version>4.5.0</knife4j.version>
         <springdoc.version>2.8.13</springdoc.version>
+        <okhttp.version>4.12.0</okhttp.version>
         <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
         <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
     </properties>
@@ -73,6 +75,25 @@
                 <groupId>org.springdoc</groupId>
                 <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
                 <version>${springdoc.version}</version>
+            </dependency>
+
+            <!-- OkHttp + SSE (ai-copilot 大模型流式调用与测试) -->
+            <dependency>
+                <groupId>com.squareup.okhttp3</groupId>
+                <artifactId>okhttp</artifactId>
+                <version>${okhttp.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>com.squareup.okhttp3</groupId>
+                <artifactId>okhttp-sse</artifactId>
+                <version>${okhttp.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>com.squareup.okhttp3</groupId>
+                <artifactId>mockwebserver</artifactId>
+                <version>${okhttp.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

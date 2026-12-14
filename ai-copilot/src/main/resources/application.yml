@@ -1,0 +1,34 @@
+server:
+  port: 8083
+
+spring:
+  application:
+    name: ai-copilot
+  config:
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:../.env[.properties]
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+
+ai:
+  model:
+    base-url: ${AI_PRIMARY_BASE_URL:https://api.deepseek.com/v1}
+    api-key: ${AI_PRIMARY_API_KEY:}
+    model: ${AI_PRIMARY_MODEL:deepseek-chat}
+    connect-timeout-seconds: ${AI_CONNECT_TIMEOUT_SECONDS:10}
+    read-timeout-seconds: ${AI_READ_TIMEOUT_SECONDS:60}
+    sse-timeout-ms: ${AI_SSE_TIMEOUT_MS:120000}
+    temperature: ${AI_TEMPERATURE:0.7}
+    max-tokens: ${AI_MAX_TOKENS:}
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    path: /swagger-ui.html
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{traceId:-}] %logger{36} - %msg%n"

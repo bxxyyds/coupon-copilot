@@ -1,0 +1,19 @@
+package com.couponcopilot.ai;
+
+import com.couponcopilot.ai.config.AiModelProperties;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+
+/**
+ * AI 营销副驾驶服务启动类。
+ * 显式扫描 com.couponcopilot 根包，复用 coupon-common 的过滤器、拦截器与全局异常处理。
+ */
+@SpringBootApplication(scanBasePackages = "com.couponcopilot")
+@EnableConfigurationProperties(AiModelProperties.class)
+public class AiCopilotApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(AiCopilotApplication.class, args);
+    }
+}
