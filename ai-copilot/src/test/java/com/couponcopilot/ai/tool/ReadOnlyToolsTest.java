@@ -55,7 +55,7 @@ class ReadOnlyToolsTest {
                 .setResponseCode(200)
                 .setBody("{\"code\":\"0\",\"data\":{\"total\":1,\"records\":[{\"name\":\"满200减30\",\"stock\":5}]}}"));
 
-        ListMerchantTemplatesTool tool = new ListMerchantTemplatesTool(couponCoreClient);
+        ListMerchantTemplatesTool tool = new ListMerchantTemplatesTool(couponCoreClient, objectMapper);
         JsonNode args = objectMapper.readTree("{\"maxStock\":100,\"status\":0,\"size\":999}");
         ToolExecutionContext ctx = ToolExecutionContext.builder()
                 .traceId("trace-tool-1")
@@ -138,7 +138,7 @@ class ReadOnlyToolsTest {
                 .setHeadersDelay(3, TimeUnit.SECONDS)
                 .setBody("{\"code\":\"0\"}"));
 
-        ListMerchantTemplatesTool tool = new ListMerchantTemplatesTool(couponCoreClient);
+        ListMerchantTemplatesTool tool = new ListMerchantTemplatesTool(couponCoreClient, objectMapper);
         ToolExecutionContext ctx = ToolExecutionContext.builder()
                 .traceId("trace-timeout")
                 .userInfo(UserInfo.builder().role(UserRole.MERCHANT).shopId(1001L).build())

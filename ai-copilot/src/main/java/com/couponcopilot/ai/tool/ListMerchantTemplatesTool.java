@@ -4,11 +4,13 @@ import com.couponcopilot.ai.errorcode.AiErrorCode;
 import com.couponcopilot.common.context.UserInfo;
 import com.couponcopilot.common.context.UserRole;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +28,7 @@ public class ListMerchantTemplatesTool implements AgentTool {
     private static final int MAX_PAGE_SIZE = 20;
 
     private final CouponCoreClient couponCoreClient;
+    private final ObjectMapper objectMapper;
 
     @Override
     public String name() {
@@ -99,7 +102,53 @@ public class ListMerchantTemplatesTool implements AgentTool {
                 }
             }
         }
-        return couponCoreClient.get("/api/coupon/admin/template/page", query, context);
+        String rawJson = couponCoreClient.get("/api/coupon/admin/template/page", query, context);
+        return compactTemplatePageJson(rawJson);
+    }
+
+    /**
+     * 对下游分页结果做字段投影瘦身，剔除 createTime/updateTime 等与模型回答无关的冗余字段，
+     * 防止大列表 JSON 叠加工具 Schema 撑爆本地模型默认 4096 上下文窗口导致输出截断。
+     */
+    private String compactTemplatePageJson(String rawJson) {
+        try {
+            JsonNode root = objectMapper.readTree(rawJson);
+            if (!"0".equals(root.path("code").asText(""))) {
+                return rawJson;
+            }
+            JsonNode data = root.path("data");
+            JsonNode records = data.path("records");
+            if (!records.isArray()) {
+                return rawJson;
+            }
+            List<Map<String, Object>> compactRecords = new ArrayList<>(records.size());
+            for (JsonNode r : records) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", r.path("id").asText());
+                item.put("shopId", r.path("shopId").asText());
+                item.put("name", r.path("name").asText());
+                item.put("type", r.path("type").asInt());
+                item.put("status", r.path("status").asInt());
+                item.put("stock", r.path("stock").asInt());
+                item.put("validEndTime", r.path("validEndTime").asText());
+                if (r.hasNonNull("consumeRule")) {
+                    item.put("consumeRule", r.path("consumeRule").asText());
+                }
+                compactRecords.add(item);
+            }
+            Map<String, Object> compactData = new LinkedHashMap<>();
+            compactData.put("total", data.path("total").asLong());
+            compactData.put("current", data.path("current").asLong());
+            compactData.put("size", data.path("size").asLong());
+            compactData.put("records", compactRecords);
+
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("code", "0");
+            out.put("data", compactData);
+            return objectMapper.writeValueAsString(out);
+        } catch (Exception ex) {
+            return rawJson;
+        }
     }
 
     private static int readPositiveInt(JsonNode args, String field, int defaultVal, int maxVal) {

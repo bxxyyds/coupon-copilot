@@ -178,7 +178,13 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 return;
             }
 
-            JsonNode delta = choices.get(0).path("delta");
+            JsonNode firstChoice = choices.get(0);
+            String finishReason = firstChoice.path("finish_reason").asText("");
+            if ("length".equals(finishReason)) {
+                log.warn("LLM output truncated due to finish_reason=length (context or max_tokens limit reached)");
+            }
+
+            JsonNode delta = firstChoice.path("delta");
 
             // 1. 聚合流式 tool_calls 分片
             JsonNode toolCallsNode = delta.get("tool_calls");

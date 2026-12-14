@@ -54,7 +54,8 @@
 - **根因**：工具 JSON Schema 将 `templateId` 定义为 `"type": "integer"`，大模型按 JSON 数字输出了 19 位长整数。Ollama（Go 语言）反序列化 `map[string]any` 时把所有 JSON 数字解析为 IEEE 754 `float64`（精确整数上限仅 16 位 `2^53 - 1`），且前端 JS `JSON.parse` 同样存在 `Number.MAX_SAFE_INTEGER` 精度丢失，导致末尾 `41` 被四舍五入为 `00`。
 - **解决**：
   1. 将 [IncreaseCouponStockTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/IncreaseCouponStockTool.java)、[TerminateCouponTemplateTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/TerminateCouponTemplateTool.java)、[RedeemCouponTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/RedeemCouponTool.java) 及 [CalculateBestCouponTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/CalculateBestCouponTool.java) 中所有雪花 ID 字段的 OpenAI Schema 统一改为 `"type": "string"`；
-  2. Java 端参数解析同时兼容字符串与整数（`Long.parseLong(node.asText().trim())`），并在 [WriteToolsTest.java](../ai-copilot/src/test/java/com/couponcopilot/ai/tool/WriteToolsTest.java) 补充 19 位雪花 ID 精确防丢精度单测。
+  2. Java 端参数解析同时兼容字符串与整数（`Long.parseLong(node.asText().trim())`），并在 [WriteToolsTest.java](../ai-copilot/src/test/java/com/couponcopilot/ai/tool/WriteToolsTest.java) 补充 19 位雪花 ID 精确防丢精度单测；
+  3. 同步修复前端 [couponApi.ts](../frontend/src/api/couponApi.ts) 中 `redeemCoupon` 误用 `Number(templateId)` 导致点击「立即领券」报 `[B000101] 优惠券模板不存在` 的同源精度丢失问题，改为直接按字符串传参交由 Jackson 反序列化为 `Long`。
 - **面试价值**：分布式雪花 ID（64 位 `Long`）贯穿前后端与 LLM 工具协议时，必须全链路按 `String` 传输，避免跨语言 JSON 数字（JS `Number` / Go `float64`）精度丢失引发资损或查无此记录。
 
 ---
@@ -67,3 +68,14 @@
   1. 在 [AiModelProperties.java](../ai-copilot/src/main/java/com/couponcopilot/ai/config/AiModelProperties.java) 与 [OpenAiCompatibleLlmClient.java](../ai-copilot/src/main/java/com/couponcopilot/ai/llm/OpenAiCompatibleLlmClient.java) 增加可选配置 `AI_REASONING_EFFORT`（标准 OpenAI `reasoning_effort` 参数，本地 Ollama 设 `AI_REASONING_EFFORT=none` 后实测耗时从 `5812ms` 降至 `296ms`）；
   2. 在 [AiChatService.java](../ai-copilot/src/main/java/com/couponcopilot/ai/service/AiChatService.java) 增加空正文兜底，当调完工具后模型未吐正文时主动推送兜底提示，避免前端空白气泡。
 - **面试价值**：针对推理模型（Qwen3/3.5、DeepSeek-R1 等）做工程适配时，既要协议层可控关闭冗余思考降低 TTFT，也要在编排层对“有工具调用但无正文输出”的边界做容错兜底。
+
+---
+
+## #07｜`list_merchant_templates` 返回全量冗余 JSON 撑爆本地 Ollama 默认 4096 上下文窗口导致输出截断
+- **阶段**：Step 19（本地 Ollama + `qwen3.5:9b` 查询 13 张优惠券实测）
+- **现象**：商家提问「查看我所有优惠券」，工具调用仅耗时 `8ms`，但回答输出到约 144 字（`Step14低库存测试券`）时突然中断并正常发送 `done`（`总耗时 3590ms`）。
+- **根因**：`coupon-core` 的分页接口面向管理后台返回了全量字段（含 `createTime`、`updateTime`、`receiveRule`、`source`、`target` 等），13 条记录的原始 JSON 高达 **5,241 字符**；叠加 System Prompt、7 个工具的 JSON Schema 和会话历史后，输入 token 接近 Ollama 默认的 **4096 上下文上限**，导致留给模型生成的输出空间仅剩约 100~150 token，触达 `finish_reason=length` 提前截断。
+- **解决**：
+  1. 在 [ListMerchantTemplatesTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/ListMerchantTemplatesTool.java) 中增加**工具输出字段投影瘦身**（`compactTemplatePageJson`），仅保留 `id`/`shopId`/`name`/`type`/`status`/`stock`/`validEndTime`/`consumeRule` 核心字段，压缩约 55%~60% 的工具返回体积；
+  2. 在 [OpenAiCompatibleLlmClient.java](../ai-copilot/src/main/java/com/couponcopilot/ai/llm/OpenAiCompatibleLlmClient.java) 增加 `finish_reason=length` 告警日志，便于第一时间定位上下文截断。
+- **面试价值**：Agent 工具层不应把业务微服务面向前端的宽表 DTO 原样喂给大模型，而应做 **Tool Output Projection（字段裁剪与瘦身）**，既省 Token、提速首包，又能防止上下文窗口被噪声字段撑爆。

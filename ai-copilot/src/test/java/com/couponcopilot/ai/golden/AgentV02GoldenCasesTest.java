@@ -97,7 +97,7 @@ class AgentV02GoldenCasesTest {
 
         CouponCoreClient coreClient = new CouponCoreClient(toolHttpClient, agentProps, objectMapper);
         toolRegistry = new ToolRegistry(List.of(
-                new ListMerchantTemplatesTool(coreClient),
+                new ListMerchantTemplatesTool(coreClient, objectMapper),
                 new QueryMyCouponsTool(coreClient),
                 new CalculateBestCouponTool(coreClient),
                 new CreateCouponTemplateTool(coreClient),

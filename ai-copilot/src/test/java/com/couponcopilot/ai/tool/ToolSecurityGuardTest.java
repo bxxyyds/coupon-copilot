@@ -49,7 +49,7 @@ class ToolSecurityGuardTest {
         props.setToolTimeoutSeconds(2);
         couponCoreClient = new CouponCoreClient(toolHttpClient, props, objectMapper);
 
-        merchantTool = new ListMerchantTemplatesTool(couponCoreClient);
+        merchantTool = new ListMerchantTemplatesTool(couponCoreClient, objectMapper);
         myCouponsTool = new QueryMyCouponsTool(couponCoreClient);
         calcTool = new CalculateBestCouponTool(couponCoreClient);
         toolRegistry = new ToolRegistry(List.of(merchantTool, myCouponsTool, calcTool));
