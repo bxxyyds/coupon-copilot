@@ -43,7 +43,7 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
   const [actionBusyId, setActionBusyId] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
-  const listEndRef = useRef<HTMLDivElement | null>(null)
+  const listContainerRef = useRef<HTMLDivElement | null>(null)
 
   const refreshSessions = async () => {
     try {
@@ -71,7 +71,11 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
   }, [externalPrompt?.seq])
 
   useEffect(() => {
-    listEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    // 仅滚动右侧消息容器内部，避免 scrollIntoView 连带触发整个浏览器页面向下滑动
+    const container = listContainerRef.current
+    if (container) {
+      container.scrollTop = container.scrollHeight
+    }
   }, [messages])
 
   const startNewSession = () => {
@@ -313,7 +317,7 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
       </div>
 
       {/* 消息列表 */}
-      <div className="flex-1 space-y-3 overflow-y-auto p-4">
+      <div ref={listContainerRef} className="flex-1 space-y-3 overflow-y-auto p-4">
         {messages.length === 0 && (
           <div className="mt-10 text-center text-xs text-slate-400">
             输入自然语言即可查券、试算，高危写操作会自动弹出人工确认卡片
@@ -425,7 +429,6 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
             </div>
           </div>
         ))}
-        <div ref={listEndRef} />
       </div>
 
       {/* 输入区 */}
