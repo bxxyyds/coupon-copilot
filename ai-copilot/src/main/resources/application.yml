@@ -35,6 +35,7 @@ ai:
     sse-timeout-ms: ${AI_SSE_TIMEOUT_MS:120000}
     temperature: ${AI_TEMPERATURE:0.7}
     max-tokens: ${AI_MAX_TOKENS:}
+    reasoning-effort: ${AI_REASONING_EFFORT:}
   agent:
     core-base-url: ${COUPON_CORE_BASE_URL:http://127.0.0.1:8081}
     max-iterations: ${AI_AGENT_MAX_ITERATIONS:5}

@@ -1,0 +1,69 @@
+# 问题排查与避坑记录（TROUBLESHOOTING）
+
+> 持续记录 `coupon-copilot` 开发与联调过程中遇到的真实问题、根因分析、解决方案与面试复盘要点。每次遇到新问题均按编号追加。
+
+---
+
+## 记录模板
+- **现象**：看到了什么报错或异常行为
+- **根因**：底层机制为什么会导致这个问题
+- **解决**：具体改了哪里的代码 / 配置
+- **面试价值**：一句话提炼工程深度
+
+---
+
+## #01｜`SseEmitter` 异步请求下 `UserContext`（`ThreadLocal`）泄漏隐患
+- **阶段**：Step 13（`ai-copilot` SSE 流式对话）
+- **现象**：Controller 返回 `SseEmitter` 进入 Spring MVC 异步模式时，原有 `UserContextInterceptor`（实现 `HandlerInterceptor`）在初始 Tomcat 线程退出时不会触发 `afterCompletion()`，导致 `UserContext` 仍残留在 Tomcat 线程池中。
+- **根因**：Spring MVC 异步请求在初始线程释放时回调的是 `AsyncHandlerInterceptor.afterConcurrentHandlingStarted()`，而非 `afterCompletion()`。
+- **解决**：将 [UserContextInterceptor.java](../coupon-common/src/main/java/com/couponcopilot/common/web/UserContextInterceptor.java) 升级为实现 `AsyncHandlerInterceptor`，覆写 `afterConcurrentHandlingStarted()` 立即调用 `UserContext.clear()`；并在 `AiChatService` 同步捕获上下文、异步工作线程 `finally` 清理。
+- **面试价值**：体现对 Servlet 异步线程模型与 `ThreadLocal` 内存/身份串扰边界的实战掌控。
+
+---
+
+## #02｜MockMvc 读取 `text/event-stream` 中文响应体出现 `???` 乱码
+- **阶段**：Step 13（`AiChatControllerTest`）
+- **现象**：单测中调用 `completed.getResponse().getContentAsString()` 读取 SSE 响应体时，中文内容全部变成 `???`，断言失败。
+- **根因**：`text/event-stream` 响应头未显式附带 `;charset=UTF-8` 时，`MockHttpServletResponse` 默认按 `ISO-8859-1` 解码字节流。
+- **解决**：测试读取时显式指定 UTF-8：`completed.getResponse().getContentAsString(StandardCharsets.UTF_8)`。
+- **面试价值**：排查 HTTP 编码问题时先区分「传输字节是否损坏」与「客户端/测试框架解码字符集不一致」。
+
+---
+
+## #03｜Windows PowerShell 5.1 管道导入 UTF-8 `init.sql` 到 Docker MySQL 报错
+- **阶段**：Step 16（新增 `t_ai_action_confirm` 表）
+- **现象**：在 Windows PowerShell 5.1 中使用 `Get-Content docker/init.sql | docker exec -i mysql ...` 执行建表脚本时，因中文 `COMMENT` 被错误转码导致 MySQL 报 `ERROR 1064` 语法错。
+- **根因**：Windows PowerShell 5.1 的 `Get-Content` 与管道默认按系统 ANSI/GBK 编码读写，破坏了 UTF-8 文件中的中文字符。
+- **解决**：使用 `docker cp docker/init.sql <container>:/tmp/init.sql`，再在容器内用 `mysql --default-character-set=utf8mb4 < /tmp/init.sql` 直接执行。
+- **面试价值**：跨平台（Windows 宿主机 + Linux 容器）运维脚本要注意宿主终端编码污染，优先在容器内按 UTF-8 原样执行。
+
+---
+
+## #04｜前端 `scrollIntoView()` 在 AI 流式吐字时拖拽整个浏览器页面下滑
+- **阶段**：Step 18（`frontend/` 最小前端人工实测）
+- **现象**：点击右侧 AI 快捷提问胶囊或模型逐字生成 `delta` 时，不仅右侧消息区滚动，整个外层浏览器页面也会跟着向下跳动。
+- **根因**：`Element.scrollIntoView()` 会递归滚动目标元素的**所有**可滚动祖先容器（包含 `window`），且高频 SSE `delta` 持续触发 `behavior: 'smooth'` 造成页面抖动。
+- **解决**：在 [AiSidebar.tsx](../frontend/src/components/AiSidebar.tsx) 中给消息列表容器绑定 `listContainerRef`，改为直接设置 `container.scrollTop = container.scrollHeight`，仅滚动局部容器。
+- **面试价值**：流式 UI 渲染需隔离滚动作用域，避免 `scrollIntoView` 的全局副作用。
+
+---
+
+## #05｜19 位雪花算法模板 ID `...64641` 在本地 Ollama 工具调用中被截断为 `...64600`
+- **阶段**：Step 19（本地 `Qwen3.5 9B` + Ollama 浏览器实测）
+- **现象**：用户输入「帮我给模板 `2132405465335664641` 增发 50 张库存」，但 HITL 确认卡片与实际执行参数中的 `templateId` 变成了 `2132405465335664600`，导致下游报错「优惠券模板不存在」。
+- **根因**：工具 JSON Schema 将 `templateId` 定义为 `"type": "integer"`，大模型按 JSON 数字输出了 19 位长整数。Ollama（Go 语言）反序列化 `map[string]any` 时把所有 JSON 数字解析为 IEEE 754 `float64`（精确整数上限仅 16 位 `2^53 - 1`），且前端 JS `JSON.parse` 同样存在 `Number.MAX_SAFE_INTEGER` 精度丢失，导致末尾 `41` 被四舍五入为 `00`。
+- **解决**：
+  1. 将 [IncreaseCouponStockTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/IncreaseCouponStockTool.java)、[TerminateCouponTemplateTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/TerminateCouponTemplateTool.java)、[RedeemCouponTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/RedeemCouponTool.java) 及 [CalculateBestCouponTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/CalculateBestCouponTool.java) 中所有雪花 ID 字段的 OpenAI Schema 统一改为 `"type": "string"`；
+  2. Java 端参数解析同时兼容字符串与整数（`Long.parseLong(node.asText().trim())`），并在 [WriteToolsTest.java](../ai-copilot/src/test/java/com/couponcopilot/ai/tool/WriteToolsTest.java) 补充 19 位雪花 ID 精确防丢精度单测。
+- **面试价值**：分布式雪花 ID（64 位 `Long`）贯穿前后端与 LLM 工具协议时，必须全链路按 `String` 传输，避免跨语言 JSON 数字（JS `Number` / Go `float64`）精度丢失引发资损或查无此记录。
+
+---
+
+## #06｜Ollama 本地 `qwen3.5:9b` 默认开启思考模式导致耗时 5s+ 且偶发空白回复
+- **阶段**：Step 19（本地 Ollama + `qwen3.5:9b` 浏览器实测）
+- **现象**：商家输入「查询所有优惠券」，工具 `list_merchant_templates` 仅耗时 `8ms` 即返回成功，但最终前端只显示工具徽章与 `首包 5812ms · 总耗时 5812ms`，气泡正文为空。
+- **根因**：Ollama 的 `/v1/chat/completions` 接口对 `qwen3.5:9b` 默认开启思考模式，持续向 `delta.reasoning` 吐思考 token 耗时 5 秒以上；部分轮次模型在思考区结束后直接 `finish_reason: "stop"`，未吐任何 `delta.content`。
+- **解决**：
+  1. 在 [AiModelProperties.java](../ai-copilot/src/main/java/com/couponcopilot/ai/config/AiModelProperties.java) 与 [OpenAiCompatibleLlmClient.java](../ai-copilot/src/main/java/com/couponcopilot/ai/llm/OpenAiCompatibleLlmClient.java) 增加可选配置 `AI_REASONING_EFFORT`（标准 OpenAI `reasoning_effort` 参数，本地 Ollama 设 `AI_REASONING_EFFORT=none` 后实测耗时从 `5812ms` 降至 `296ms`）；
+  2. 在 [AiChatService.java](../ai-copilot/src/main/java/com/couponcopilot/ai/service/AiChatService.java) 增加空正文兜底，当调完工具后模型未吐正文时主动推送兜底提示，避免前端空白气泡。
+- **面试价值**：针对推理模型（Qwen3/3.5、DeepSeek-R1 等）做工程适配时，既要协议层可控关闭冗余思考降低 TTFT，也要在编排层对“有工具调用但无正文输出”的边界做容错兜底。

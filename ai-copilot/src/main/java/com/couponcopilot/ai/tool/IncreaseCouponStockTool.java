@@ -46,7 +46,7 @@ public class IncreaseCouponStockTool implements AgentTool {
     @Override
     public Map<String, Object> parametersSchema() {
         Map<String, Object> props = new LinkedHashMap<>();
-        props.put("templateId", Map.of("type", "integer", "description", "优惠券模板 ID"));
+        props.put("templateId", Map.of("type", "string", "description", "优惠券模板 ID（19位数字字符串，请原样传字符串防止精度丢失）"));
         props.put("delta", Map.of("type", "integer", "description", "增发库存数量（正整数，如 500）"));
 
         Map<String, Object> schema = new LinkedHashMap<>();
@@ -62,7 +62,7 @@ public class IncreaseCouponStockTool implements AgentTool {
         if (userInfo == null || userInfo.getRole() != UserRole.MERCHANT || userInfo.getShopId() == null) {
             return "增发库存需要有效的 MERCHANT 角色及 X-Shop-Id 请求头";
         }
-        if (args == null || !args.hasNonNull("templateId") || !args.get("templateId").canConvertToLong()) {
+        if (parseLongField(args, "templateId") == null) {
             return "缺少必填参数：优惠券模板ID templateId";
         }
         if (!args.hasNonNull("delta") || !args.get("delta").canConvertToInt() || args.get("delta").asInt() <= 0) {
@@ -73,10 +73,10 @@ public class IncreaseCouponStockTool implements AgentTool {
 
     @Override
     public String buildConfirmSummary(JsonNode args, ToolExecutionContext context) {
-        long templateId = args.path("templateId").asLong();
+        Long templateId = parseLongField(args, "templateId");
         int delta = args.path("delta").asInt();
         Long shopId = context != null && context.getUserInfo() != null ? context.getUserInfo().getShopId() : null;
-        return String.format("确认为店铺 %s 的优惠券模板 %d 增发 %d 张库存？", shopId, templateId, delta);
+        return String.format("确认为店铺 %s 的优惠券模板 %s 增发 %d 张库存？", shopId, templateId, delta);
     }
 
     @Override
@@ -90,8 +90,27 @@ public class IncreaseCouponStockTool implements AgentTool {
         }
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("templateId", arguments.get("templateId").asLong());
+        payload.put("templateId", parseLongField(arguments, "templateId"));
         payload.put("delta", arguments.get("delta").asInt());
         return couponCoreClient.post("/api/coupon/admin/template/increase-stock", payload, context);
+    }
+
+    private static Long parseLongField(JsonNode args, String field) {
+        if (args == null || !args.hasNonNull(field)) {
+            return null;
+        }
+        JsonNode node = args.get(field);
+        if (node.isIntegralNumber()) {
+            return node.asLong();
+        }
+        String text = node.asText("").trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(text);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 }

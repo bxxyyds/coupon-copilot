@@ -227,6 +227,10 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             body.put("max_tokens", maxTokens);
         }
 
+        if (StringUtils.hasText(properties.getReasoningEffort())) {
+            body.put("reasoning_effort", properties.getReasoningEffort().trim());
+        }
+
         try {
             return objectMapper.writeValueAsString(body);
         } catch (JsonProcessingException ex) {

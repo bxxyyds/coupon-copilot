@@ -53,7 +53,7 @@ public class CalculateBestCouponTool implements AgentTool {
         itemSchema.put("required", List.of("goodsCode", "unitPrice", "quantity"));
 
         Map<String, Object> props = new LinkedHashMap<>();
-        props.put("shopId", Map.of("type", "integer", "description", "可选目标结算店铺ID；传入时仅当前店铺券和平台券可用"));
+        props.put("shopId", Map.of("type", "string", "description", "可选目标结算店铺ID（字符串）；传入时仅当前店铺券和平台券可用"));
         props.put("items", Map.of(
                 "type", "array",
                 "description", "购物车商品清单（必填，至少 1 项）",
@@ -107,8 +107,16 @@ public class CalculateBestCouponTool implements AgentTool {
         }
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        if (arguments.hasNonNull("shopId") && arguments.get("shopId").canConvertToLong()) {
-            payload.put("shopId", arguments.get("shopId").asLong());
+        if (arguments.hasNonNull("shopId")) {
+            JsonNode shopNode = arguments.get("shopId");
+            try {
+                long shopIdVal = shopNode.isIntegralNumber()
+                        ? shopNode.asLong()
+                        : Long.parseLong(shopNode.asText("").trim());
+                payload.put("shopId", shopIdVal);
+            } catch (NumberFormatException ignored) {
+                // 非法 shopId 忽略
+            }
         }
         payload.put("items", items);
 

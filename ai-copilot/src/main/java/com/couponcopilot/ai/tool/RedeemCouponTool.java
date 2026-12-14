@@ -46,8 +46,8 @@ public class RedeemCouponTool implements AgentTool {
     @Override
     public Map<String, Object> parametersSchema() {
         Map<String, Object> props = new LinkedHashMap<>();
-        props.put("shopId", Map.of("type", "integer", "description", "优惠券所属店铺 ID（平台券填 0）"));
-        props.put("templateId", Map.of("type", "integer", "description", "要领取的优惠券模板 ID"));
+        props.put("shopId", Map.of("type", "string", "description", "优惠券所属店铺 ID（字符串，平台券填 \"0\"）"));
+        props.put("templateId", Map.of("type", "string", "description", "要领取的优惠券模板 ID（19位数字字符串，请原样传字符串防止精度丢失）"));
 
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("type", "object");
@@ -62,11 +62,11 @@ public class RedeemCouponTool implements AgentTool {
         if (userInfo == null || userInfo.getRole() != UserRole.CUSTOMER || userInfo.getUserId() == null) {
             return "领取优惠券需要有效的 CUSTOMER 角色及 X-User-Id 请求头";
         }
-        if (args == null || !args.hasNonNull("shopId") || !args.get("shopId").canConvertToLong()
-                || args.get("shopId").asLong() < 0) {
+        Long shopId = parseLongField(args, "shopId");
+        if (shopId == null || shopId < 0) {
             return "缺少必填参数：目标券所属店铺ID shopId（平台券传 0）";
         }
-        if (!args.hasNonNull("templateId") || !args.get("templateId").canConvertToLong()) {
+        if (parseLongField(args, "templateId") == null) {
             return "缺少必填参数：优惠券模板ID templateId";
         }
         return null;
@@ -74,9 +74,9 @@ public class RedeemCouponTool implements AgentTool {
 
     @Override
     public String buildConfirmSummary(JsonNode args, ToolExecutionContext context) {
-        long shopId = args.path("shopId").asLong();
-        long templateId = args.path("templateId").asLong();
-        return String.format("确认领取店铺 %d 的优惠券模板 %d 到您的卡包？", shopId, templateId);
+        Long shopId = parseLongField(args, "shopId");
+        Long templateId = parseLongField(args, "templateId");
+        return String.format("确认领取店铺 %s 的优惠券模板 %s 到您的卡包？", shopId, templateId);
     }
 
     @Override
@@ -90,8 +90,27 @@ public class RedeemCouponTool implements AgentTool {
         }
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("shopId", arguments.get("shopId").asLong());
-        payload.put("templateId", arguments.get("templateId").asLong());
+        payload.put("shopId", parseLongField(arguments, "shopId"));
+        payload.put("templateId", parseLongField(arguments, "templateId"));
         return couponCoreClient.post("/api/coupon/redeem", payload, context);
+    }
+
+    private static Long parseLongField(JsonNode args, String field) {
+        if (args == null || !args.hasNonNull(field)) {
+            return null;
+        }
+        JsonNode node = args.get(field);
+        if (node.isIntegralNumber()) {
+            return node.asLong();
+        }
+        String text = node.asText("").trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(text);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 }

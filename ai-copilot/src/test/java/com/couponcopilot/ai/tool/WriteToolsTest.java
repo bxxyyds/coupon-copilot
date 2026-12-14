@@ -139,4 +139,29 @@ class WriteToolsTest {
         assertEquals("3001", req.getHeader("X-User-Id"));
         assertEquals("hitl-idem-002", req.getHeader(CouponCoreClient.HEADER_IDEMPOTENT_KEY));
     }
+
+    @Test
+    void shouldPreserveExact19DigitSnowflakeIdFromStringArgument() throws Exception {
+        mockCoreServer.enqueue(new MockResponse()
+                .setResponseCode(200)
+                .setBody("{\"code\":\"0\",\"data\":{\"id\":\"2132405465335664641\",\"stock\":162}}"));
+
+        IncreaseCouponStockTool increaseTool = new IncreaseCouponStockTool(couponCoreClient);
+        ToolExecutionContext ctx = ToolExecutionContext.builder()
+                .traceId("trace-snowflake")
+                .idempotentKey("hitl-idem-snowflake")
+                .userInfo(UserInfo.builder().role(UserRole.MERCHANT).shopId(1001L).userId(2001L).build())
+                .build();
+
+        String snowflakeId = "2132405465335664641";
+        JsonNode args = objectMapper.readTree("{\"templateId\":\"" + snowflakeId + "\",\"delta\":50}");
+        assertNull(increaseTool.validateArguments(args, ctx));
+        assertTrue(increaseTool.buildConfirmSummary(args, ctx).contains(snowflakeId));
+
+        increaseTool.execute(args, ctx);
+        RecordedRequest req = mockCoreServer.takeRequest(2, TimeUnit.SECONDS);
+        JsonNode body = objectMapper.readTree(req.getBody().readUtf8());
+        // 精确验证 19 位雪花 ID 末位 41 不丢失（绝不变成 ...64600）
+        assertEquals(2132405465335664641L, body.get("templateId").asLong());
+    }
 }

@@ -28,6 +28,11 @@ public class AiModelProperties {
     private Integer maxTokens;
 
     /**
+     * 可选推理强度（OpenAI 标准参数，如 none/low/medium/high；本地 Ollama Qwen3/3.5 设为 none 可关闭思考模式大幅提速）。
+     */
+    private String reasoningEffort;
+
+    /**
      * 规范化拼接 OpenAI 兼容的 /chat/completions 接口地址。
      */
     public String resolveChatCompletionsUrl() {

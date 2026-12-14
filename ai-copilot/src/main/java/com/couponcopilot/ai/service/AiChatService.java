@@ -168,9 +168,16 @@ public class AiChatService {
                 return;
             }
             if (outcome.toolCalls == null || outcome.toolCalls.isEmpty()) {
+                // 兜底：部分推理模型在调完工具后可能仅输出思考 token 而未吐正文，避免前端出现空白气泡
+                String finalText = outcome.assistantText;
+                if (!StringUtils.hasText(finalText) && !toolCallLogs.isEmpty()) {
+                    finalText = "已完成工具查询，但模型未返回文字总结，请重试或换一种问法。";
+                    firstTokenMsRef.compareAndSet(-1L, elapsedMs(startNanos));
+                    sendEvent(emitter, emitterClosed, upstreamCancelRef, "delta", Map.of("content", finalText));
+                }
                 // 本轮未请求工具，说明模型已输出最终回答，先持久化 assistant 回复再推送 done
-                if (persistMemory && StringUtils.hasText(outcome.assistantText)) {
-                    chatMemoryService.saveAssistantMessage(sessionId, outcome.assistantText, toolCallLogs);
+                if (persistMemory && StringUtils.hasText(finalText)) {
+                    chatMemoryService.saveAssistantMessage(sessionId, finalText, toolCallLogs);
                 }
                 Map<String, Object> donePayload = new LinkedHashMap<>();
                 donePayload.put("sessionId", sessionId);
