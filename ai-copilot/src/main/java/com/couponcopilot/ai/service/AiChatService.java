@@ -53,6 +53,7 @@ public class AiChatService {
     private final AiAgentProperties agentProperties;
     private final ToolRegistry toolRegistry;
     private final AiActionConfirmService actionConfirmService;
+    private final ChatMemoryService chatMemoryService;
     private final ThreadPoolExecutor aiSseExecutor;
     private final ObjectMapper objectMapper;
 
@@ -61,6 +62,7 @@ public class AiChatService {
                          AiAgentProperties agentProperties,
                          ToolRegistry toolRegistry,
                          AiActionConfirmService actionConfirmService,
+                         ChatMemoryService chatMemoryService,
                          @Qualifier("aiSseExecutor") ThreadPoolExecutor aiSseExecutor,
                          ObjectMapper objectMapper) {
         this.llmClient = llmClient;
@@ -68,6 +70,7 @@ public class AiChatService {
         this.agentProperties = agentProperties;
         this.toolRegistry = toolRegistry;
         this.actionConfirmService = actionConfirmService;
+        this.chatMemoryService = chatMemoryService;
         this.aiSseExecutor = aiSseExecutor;
         this.objectMapper = objectMapper;
     }
@@ -82,6 +85,10 @@ public class AiChatService {
         String sessionId = StringUtils.hasText(req.getSessionId())
                 ? req.getSessionId().trim()
                 : UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String userMessage = req.getMessage().trim();
+
+        // 入口同步校验/创建会话（跨用户或跨角色复用 sessionId 直接抛出 A000406）
+        boolean persistMemory = chatMemoryService.ensureSession(sessionId, userInfo, userMessage);
 
         SseEmitter emitter = new SseEmitter(modelProperties.getSseTimeoutMs());
         AtomicBoolean emitterClosed = new AtomicBoolean(false);
@@ -92,10 +99,6 @@ public class AiChatService {
 
         registerLifecycleCallbacks(emitter, emitterClosed, upstreamCancelRef, activeLatchRef, traceId);
 
-        List<ChatMessage> conversation = new ArrayList<>();
-        conversation.add(ChatMessage.system(buildSystemPrompt(userInfo)));
-        conversation.add(ChatMessage.user(req.getMessage().trim()));
-
         ToolExecutionContext toolContext = ToolExecutionContext.builder()
                 .userInfo(userInfo)
                 .traceId(traceId)
@@ -103,7 +106,7 @@ public class AiChatService {
 
         try {
             aiSseExecutor.execute(() -> runInContext(traceId, userInfo, () ->
-                    runAgentLoop(conversation, toolContext, sessionId, traceId, startNanos,
+                    runAgentLoop(userMessage, persistMemory, toolContext, sessionId, traceId, startNanos,
                             firstTokenMsRef, emitter, emitterClosed, upstreamCancelRef, activeLatchRef)));
         } catch (RejectedExecutionException ex) {
             log.warn("AI SSE thread pool saturated, traceId={}", traceId);
@@ -114,7 +117,8 @@ public class AiChatService {
         return emitter;
     }
 
-    private void runAgentLoop(List<ChatMessage> conversation,
+    private void runAgentLoop(String userMessage,
+                              boolean persistMemory,
                               ToolExecutionContext toolContext,
                               String sessionId,
                               String traceId,
@@ -130,10 +134,21 @@ public class AiChatService {
         sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
                 Map.of("stage", "chat", "message", "正在思考..."));
 
+        // 先加载最近 N 轮历史消息，再落库本轮 user 消息，防止本轮提问重复出现两次
+        List<ChatMessage> conversation = new ArrayList<>();
+        conversation.add(ChatMessage.system(buildSystemPrompt(toolContext.getUserInfo())));
+        if (persistMemory) {
+            List<ChatMessage> recentHistory = chatMemoryService.loadRecentMessages(sessionId);
+            conversation.addAll(recentHistory);
+            chatMemoryService.saveUserMessage(sessionId, userMessage);
+        }
+        conversation.add(ChatMessage.user(userMessage));
+
         int maxIterations = Math.max(1, agentProperties.getMaxIterations());
         UserRole currentRole = toolContext.getUserInfo() != null ? toolContext.getUserInfo().getRole() : null;
         // 发给大模型前按 X-Role 做角色级工具硬裁剪，防止跨端暴露工具 Schema
         List<Map<String, Object>> toolDefs = toolRegistry.listOpenAiToolDefinitions(currentRole);
+        List<Map<String, Object>> toolCallLogs = new ArrayList<>();
 
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
             if (emitterClosed.get()) {
@@ -153,7 +168,10 @@ public class AiChatService {
                 return;
             }
             if (outcome.toolCalls == null || outcome.toolCalls.isEmpty()) {
-                // 本轮未请求工具，说明模型已输出最终回答，推送 done 并结束流
+                // 本轮未请求工具，说明模型已输出最终回答，先持久化 assistant 回复再推送 done
+                if (persistMemory && StringUtils.hasText(outcome.assistantText)) {
+                    chatMemoryService.saveAssistantMessage(sessionId, outcome.assistantText, toolCallLogs);
+                }
                 Map<String, Object> donePayload = new LinkedHashMap<>();
                 donePayload.put("sessionId", sessionId);
                 donePayload.put("traceId", traceId);
@@ -217,6 +235,15 @@ public class AiChatService {
                 completedEvent.put("toolName", toolName);
                 completedEvent.put("durationMs", toolDurationMs);
                 sendEvent(emitter, emitterClosed, upstreamCancelRef, "tool_call", completedEvent);
+
+                Map<String, Object> logItem = new LinkedHashMap<>();
+                logItem.put("toolName", toolName);
+                logItem.put("status", toolEventStatus);
+                logItem.put("durationMs", toolDurationMs);
+                if (execOutcome.pendingAction != null) {
+                    logItem.put("actionId", String.valueOf(execOutcome.pendingAction.getId()));
+                }
+                toolCallLogs.add(logItem);
 
                 conversation.add(ChatMessage.toolResult(toolCall.getId(), toolName, execOutcome.resultJson));
             }

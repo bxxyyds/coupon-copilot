@@ -2,12 +2,15 @@ package com.couponcopilot.ai.controller;
 
 import com.couponcopilot.ai.dao.entity.AiActionConfirmDO;
 import com.couponcopilot.ai.dto.resp.AiActionConfirmResp;
+import com.couponcopilot.ai.dto.resp.ChatSessionResp;
 import com.couponcopilot.ai.errorcode.AiErrorCode;
+import com.couponcopilot.ai.llm.ChatMessage;
 import com.couponcopilot.ai.llm.LlmClient;
 import com.couponcopilot.ai.llm.LlmStreamHandler;
 import com.couponcopilot.ai.llm.LlmStreamRequest;
 import com.couponcopilot.ai.llm.ToolCall;
 import com.couponcopilot.ai.service.AiActionConfirmService;
+import com.couponcopilot.ai.service.ChatMemoryService;
 import com.couponcopilot.ai.tool.AgentTool;
 import com.couponcopilot.ai.tool.CouponCoreClient;
 import com.couponcopilot.ai.tool.ToolExecutionContext;
@@ -66,6 +69,9 @@ class AiChatControllerTest {
 
     @MockitoBean
     private AiActionConfirmService actionConfirmService;
+
+    @MockitoBean
+    private ChatMemoryService chatMemoryService;
 
     @AfterEach
     void tearDown() {
@@ -396,5 +402,52 @@ class AiChatControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value("0"))
                 .andExpect(jsonPath("$.data.status").value("REJECTED"));
+    }
+
+    @Test
+    void shouldLoadRecentHistoryForMultiTurnSlotFillingAndListSessions() throws Exception {
+        when(llmClient.getModelName()).thenReturn("qwen3.5:9b");
+        when(chatMemoryService.ensureSession(eq("sess-multi"), any(), eq("500"))).thenReturn(true);
+        when(chatMemoryService.loadRecentMessages("sess-multi")).thenReturn(List.of(
+                ChatMessage.user("帮我给模板123补库存"),
+                ChatMessage.assistant("请问要补多少张库存？")
+        ));
+
+        doAnswer(invocation -> {
+            LlmStreamRequest req = invocation.getArgument(0);
+            // 验证拼装顺序：[system, hist_user, hist_assistant, current_user("500")]
+            assertEquals(4, req.getMessages().size());
+            assertEquals("帮我给模板123补库存", req.getMessages().get(1).getContent());
+            assertEquals("请问要补多少张库存？", req.getMessages().get(2).getContent());
+            assertEquals("500", req.getMessages().get(3).getContent());
+
+            LlmStreamHandler handler = invocation.getArgument(1);
+            handler.onDelta("好的，已理解您要给模板123补500张库存。");
+            handler.onComplete();
+            return (Runnable) () -> {};
+        }).when(llmClient).streamChat(any(LlmStreamRequest.class), any(LlmStreamHandler.class));
+
+        MvcResult mvcResult = mockMvc.perform(post("/api/ai/chat/stream")
+                        .header("X-Role", "MERCHANT")
+                        .header("X-Shop-Id", "1001")
+                        .header("X-User-Id", "2001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sessionId\":\"sess-multi\",\"message\":\"500\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        mockMvc.perform(asyncDispatch(mvcResult))
+                .andExpect(status().isOk());
+
+        when(chatMemoryService.listUserSessions(any())).thenReturn(List.of(
+                ChatSessionResp.builder().sessionId("sess-multi").roleType("MERCHANT").title("帮我给模板123补库存").build()
+        ));
+        mockMvc.perform(get("/api/ai/sessions")
+                        .header("X-Role", "MERCHANT")
+                        .header("X-Shop-Id", "1001")
+                        .header("X-User-Id", "2001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0"))
+                .andExpect(jsonPath("$.data[0].sessionId").value("sess-multi"));
     }
 }

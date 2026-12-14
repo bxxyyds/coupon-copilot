@@ -11,6 +11,7 @@ public enum AiErrorCode implements IErrorCode {
     AI_IDENTITY_INCOMPLETE("A000401", "缺少必要的身份请求头信息"),
     AI_TOOL_FORBIDDEN("A000403", "当前角色无权调用该工具"),
     AI_ACTION_FORBIDDEN("A000405", "无权操作该确认单"),
+    AI_SESSION_FORBIDDEN("A000406", "无权访问该对话会话"),
 
     // ========== B: AI 服务容量与业务状态 ==========
     AI_BUSY("B000401", "当前 AI 对话请求过多，请稍后再试"),
@@ -19,6 +20,7 @@ public enum AiErrorCode implements IErrorCode {
     AI_ACTION_EXPIRED("B000404", "该确认卡片已过期，请重新向 AI 发起操作"),
     AI_ACTION_STATE_INVALID("B000405", "当前确认单状态不允许此操作"),
     AI_ACTION_EXECUTING("B000406", "该确认单正在执行中，请勿重复点击"),
+    AI_SESSION_NOT_FOUND("B000407", "对话会话不存在"),
 
     // ========== C: 下游大模型服务异常 ==========
     AI_CONFIG_MISSING("C000101", "大模型服务未配置，请先设置 AI_PRIMARY_BASE_URL / AI_PRIMARY_API_KEY / AI_PRIMARY_MODEL"),

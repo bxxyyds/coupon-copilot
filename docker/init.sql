@@ -85,3 +85,30 @@ CREATE TABLE IF NOT EXISTS t_ai_action_confirm (
     KEY idx_user_session (user_id, session_id, status),
     KEY idx_status_expire (status, expire_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI高危写操作人工确认表';
+
+-- 5. AI 对话会话表（Step 17 引入，rolling_summary / summary_msg_id 预留给 Step 43）
+CREATE TABLE IF NOT EXISTS t_chat_session (
+    id              VARCHAR(64)  NOT NULL COMMENT '会话ID',
+    user_id         BIGINT       NOT NULL COMMENT '用户ID',
+    role_type       VARCHAR(16)  NOT NULL COMMENT '角色：MERCHANT / CUSTOMER',
+    title           VARCHAR(128) NOT NULL DEFAULT '新对话' COMMENT '会话标题',
+    rolling_summary TEXT         NULL     COMMENT '滚动摘要（Step 43 启用）',
+    summary_msg_id  BIGINT       NULL     COMMENT '摘要覆盖到的最大消息ID',
+    create_time     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (id),
+    KEY idx_user_role_update (user_id, role_type, update_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI对话会话表';
+
+-- 6. AI 对话历史消息表（Step 17 引入，citations_json 预留给 Step 22）
+CREATE TABLE IF NOT EXISTS t_chat_message (
+    id              BIGINT      NOT NULL COMMENT '雪花算法主键ID',
+    session_id      VARCHAR(64) NOT NULL COMMENT '所属会话ID',
+    role            VARCHAR(16) NOT NULL COMMENT '消息角色：user / assistant / tool',
+    content         TEXT        NOT NULL COMMENT '消息正文',
+    citations_json  JSON        NULL     COMMENT '知识库引用JSON（Step 22 启用）',
+    tool_calls_json JSON        NULL     COMMENT '工具调用记录JSON',
+    create_time     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    PRIMARY KEY (id),
+    KEY idx_session_id (session_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI对话历史消息表';

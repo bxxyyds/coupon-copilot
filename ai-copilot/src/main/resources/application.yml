@@ -40,6 +40,7 @@ ai:
     max-iterations: ${AI_AGENT_MAX_ITERATIONS:5}
     tool-timeout-seconds: ${AI_AGENT_TOOL_TIMEOUT_SECONDS:5}
     confirm-expire-minutes: ${AI_AGENT_CONFIRM_EXPIRE_MINUTES:5}
+    memory-max-turns: ${AI_AGENT_MEMORY_MAX_TURNS:6}
 
 springdoc:
   api-docs:

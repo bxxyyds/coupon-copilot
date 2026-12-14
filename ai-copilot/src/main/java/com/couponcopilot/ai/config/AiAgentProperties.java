@@ -19,6 +19,8 @@ public class AiAgentProperties {
 
     private int confirmExpireMinutes = 5;
 
+    private int memoryMaxTurns = 6;
+
     public String resolveCoreUrl(String path) {
         String base = StringUtils.hasText(coreBaseUrl) ? coreBaseUrl.trim() : "http://127.0.0.1:8081";
         while (base.endsWith("/")) {
