@@ -14,6 +14,7 @@ import com.couponcopilot.ai.llm.ToolCall;
 import com.couponcopilot.ai.rag.RagRetrievalService;
 import com.couponcopilot.ai.rag.intent.ChatIntent;
 import com.couponcopilot.ai.rag.intent.IntentRouter;
+import com.couponcopilot.ai.rag.rewrite.QueryRewriter;
 import com.couponcopilot.ai.tool.AgentTool;
 import com.couponcopilot.ai.tool.ToolExecutionContext;
 import com.couponcopilot.ai.tool.ToolRegistry;
@@ -59,6 +60,7 @@ public class AiChatService {
     private final AiActionConfirmService actionConfirmService;
     private final ChatMemoryService chatMemoryService;
     private final IntentRouter intentRouter;
+    private final QueryRewriter queryRewriter;
     private final RagRetrievalService ragRetrievalService;
     private final ThreadPoolExecutor aiSseExecutor;
     private final ObjectMapper objectMapper;
@@ -70,6 +72,7 @@ public class AiChatService {
                          AiActionConfirmService actionConfirmService,
                          ChatMemoryService chatMemoryService,
                          IntentRouter intentRouter,
+                         QueryRewriter queryRewriter,
                          RagRetrievalService ragRetrievalService,
                          @Qualifier("aiSseExecutor") ThreadPoolExecutor aiSseExecutor,
                          ObjectMapper objectMapper) {
@@ -80,6 +83,7 @@ public class AiChatService {
         this.actionConfirmService = actionConfirmService;
         this.chatMemoryService = chatMemoryService;
         this.intentRouter = intentRouter;
+        this.queryRewriter = queryRewriter;
         this.ragRetrievalService = ragRetrievalService;
         this.aiSseExecutor = aiSseExecutor;
         this.objectMapper = objectMapper;
@@ -155,11 +159,19 @@ public class AiChatService {
         sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
                 Map.of("stage", "intent", "intent", intent.name(), "message", resolveIntentMessage(intent)));
 
+        String rewriteQuery = userMessage;
         RagRetrievalService.RagRetrievalResult retrieval = RagRetrievalService.RagRetrievalResult.empty();
         if (intent == ChatIntent.QA) {
+            rewriteQuery = queryRewriter.rewrite(userMessage, recentHistory);
+            if (!rewriteQuery.equals(userMessage)) {
+                sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
+                        Map.of("stage", "rewrite",
+                                "rewriteQuery", rewriteQuery,
+                                "message", "已结合上下文改写问题：" + rewriteQuery));
+            }
             sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
                     Map.of("stage", "retrieve", "message", "正在检索知识库规则..."));
-            retrieval = ragRetrievalService.retrieve(userMessage);
+            retrieval = ragRetrievalService.retrieve(rewriteQuery);
             if (retrieval.hasCitations()) {
                 sendEvent(emitter, emitterClosed, upstreamCancelRef, "citation", retrieval.citations());
             }
@@ -213,6 +225,7 @@ public class AiChatService {
                 donePayload.put("traceId", traceId);
                 donePayload.put("model", llmClient.getModelName());
                 donePayload.put("intent", intent.name());
+                donePayload.put("rewriteQuery", rewriteQuery);
                 donePayload.put("citationCount", citations != null ? citations.size() : 0);
                 long firstTokenMs = firstTokenMsRef.get();
                 donePayload.put("firstTokenMs", firstTokenMs >= 0 ? firstTokenMs : elapsedMs(startNanos));

@@ -28,4 +28,19 @@ public class AiRagProperties {
      * SSE citation 事件中单条摘要片段最大展示字符数。
      */
     private int maxSnippetChars = 220;
+
+    /**
+     * 是否开启多轮指代问题改写（Query Rewrite）。
+     */
+    private boolean rewriteEnabled = true;
+
+    /**
+     * 问题改写超时时间（秒），超时后降级回退原问题检索。
+     */
+    private int rewriteTimeoutSeconds = 6;
+
+    /**
+     * 改写时最多参考的历史消息条数（默认 4 条 = 最近 2 轮）。
+     */
+    private int rewriteHistoryMessages = 4;
 }

@@ -79,3 +79,12 @@
   1. 在 [ListMerchantTemplatesTool.java](../ai-copilot/src/main/java/com/couponcopilot/ai/tool/ListMerchantTemplatesTool.java) 中增加**工具输出字段投影瘦身**（`compactTemplatePageJson`），仅保留 `id`/`shopId`/`name`/`type`/`status`/`stock`/`validEndTime`/`consumeRule` 核心字段，压缩约 55%~60% 的工具返回体积；
   2. 在 [OpenAiCompatibleLlmClient.java](../ai-copilot/src/main/java/com/couponcopilot/ai/llm/OpenAiCompatibleLlmClient.java) 增加 `finish_reason=length` 告警日志，便于第一时间定位上下文截断。
 - **面试价值**：Agent 工具层不应把业务微服务面向前端的宽表 DTO 原样喂给大模型，而应做 **Tool Output Projection（字段裁剪与瘦身）**，既省 Token、提速首包，又能防止上下文窗口被噪声字段撑爆。
+
+---
+
+## #08｜Query Rewrite 提示词过于宽松导致隐式指代“这个卡片”未改写、向量检索跑偏
+- **阶段**：Step 23（本地 Ollama `qwen3.5:9b` 多轮指代改写实测）
+- **现象**：用户先问「高危写操作为什么要经过 HITL 人工确认？」，次轮追问「这个卡片多久会过期？过期了点击会报什么错误码？」，改写器未触发实质改写，直接按原句检索命中了 `B0001xx` 错误码章节，遗漏了真正的 `4.1 HITL 人工二次确认流程`（导致答“未查到”）。
+- **根因**：首版改写 System Prompt 末尾包含过于宽松的“如果最新提问本身已经语义完整，直接原样输出”条款，小模型误判“这个卡片多久会过期？”已语法完整而未将“这个卡片”替换为历史实体“HITL 人工确认卡片”。
+- **解决**：收紧 [QueryRewriter.java](../ai-copilot/src/main/java/com/couponcopilot/ai/rag/rewrite/QueryRewriter.java) 的 `REWRITE_SYSTEM_PROMPT`，删除宽松原样输出兜底，改为强约束“只要出现‘它/这个/那个/这个卡片’等指代词或省略主语，必须替换为历史对话中的具体业务实体名，严禁保留模糊代词”。复测后成功改写为「HITL 人工确认卡片多久会过期？过期后点击会报什么错误码？」，Top-1 命中 `4.1` 章节（score `0.7101`），准确答出 **5 分钟** 与 **`B000404`**。
+- **面试价值**：面向 7B~9B 轻量模型编写 Query Rewrite 提示词时，应优先使用**确定性正向指令（强制替换指代词）**而非含糊的豁免条件，否则模型会倾向偷懒抄原句导致 RAG 召回退化。

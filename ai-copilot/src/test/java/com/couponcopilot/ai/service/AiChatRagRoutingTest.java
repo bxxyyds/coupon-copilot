@@ -9,6 +9,7 @@ import com.couponcopilot.ai.llm.LlmStreamHandler;
 import com.couponcopilot.ai.llm.LlmStreamRequest;
 import com.couponcopilot.ai.rag.RagRetrievalService;
 import com.couponcopilot.ai.rag.intent.IntentRouter;
+import com.couponcopilot.ai.rag.rewrite.QueryRewriter;
 import com.couponcopilot.ai.tool.AgentTool;
 import com.couponcopilot.ai.tool.ToolRegistry;
 import com.couponcopilot.common.context.UserContext;
@@ -50,6 +51,8 @@ class AiChatRagRoutingTest {
     @Mock
     private ChatMemoryService chatMemoryService;
     @Mock
+    private QueryRewriter queryRewriter;
+    @Mock
     private RagRetrievalService ragRetrievalService;
 
     private ThreadPoolExecutor executor;
@@ -70,7 +73,7 @@ class AiChatRagRoutingTest {
 
         chatService = new AiChatService(
                 llmClient, modelProps, agentProps, toolRegistry, actionConfirmService,
-                chatMemoryService, new IntentRouter(), ragRetrievalService, executor, new ObjectMapper());
+                chatMemoryService, new IntentRouter(), queryRewriter, ragRetrievalService, executor, new ObjectMapper());
 
         when(llmClient.getModelName()).thenReturn("qwen3.5:9b");
         when(llmClient.streamChat(any(LlmStreamRequest.class), any(LlmStreamHandler.class))).thenAnswer(inv -> {
@@ -95,6 +98,7 @@ class AiChatRagRoutingTest {
         CitationDTO citation = CitationDTO.builder()
                 .index(1).chunkId("c1").docId(10L).docName("01-rules.md")
                 .sectionTitle("叠加规则").snippet("同笔订单不可叠加").score(0.88).build();
+        when(queryRewriter.rewrite("满减券和折扣券能叠加吗？", List.of())).thenReturn("满减券和折扣券能叠加吗？");
         when(ragRetrievalService.retrieve("满减券和折扣券能叠加吗？"))
                 .thenReturn(new RagRetrievalService.RagRetrievalResult(List.of(citation), "[1] 同笔订单不可叠加"));
 
@@ -122,10 +126,33 @@ class AiChatRagRoutingTest {
         chatService.streamChat(req);
         Thread.sleep(200);
 
+        verify(queryRewriter, never()).rewrite(anyString(), any());
         verify(ragRetrievalService, never()).retrieve(anyString());
         ArgumentCaptor<LlmStreamRequest> captor = ArgumentCaptor.forClass(LlmStreamRequest.class);
         verify(llmClient).streamChat(captor.capture(), any());
         assertThat(captor.getValue().getTools()).hasSize(1);
+    }
+
+    @Test
+    void shouldUseRewrittenQueryForMultiTurnQaRetrieval() throws Exception {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(3001L).build());
+        when(chatMemoryService.ensureSession(anyString(), any(), anyString())).thenReturn(true);
+        List<com.couponcopilot.ai.llm.ChatMessage> history = List.of(
+                com.couponcopilot.ai.llm.ChatMessage.user("满减券规则是什么？"),
+                com.couponcopilot.ai.llm.ChatMessage.assistant("门槛必须大于减免额。")
+        );
+        when(chatMemoryService.loadRecentMessages("s-mt")).thenReturn(history);
+        when(queryRewriter.rewrite("那它退款后会退吗？", history)).thenReturn("满减券退款后会退回卡包吗？");
+        when(ragRetrievalService.retrieve("满减券退款后会退回卡包吗？"))
+                .thenReturn(RagRetrievalService.RagRetrievalResult.empty());
+
+        ChatStreamReqDTO req = new ChatStreamReqDTO();
+        req.setSessionId("s-mt");
+        req.setMessage("那它退款后会退吗？");
+        chatService.streamChat(req);
+        Thread.sleep(200);
+
+        verify(ragRetrievalService).retrieve("满减券退款后会退回卡包吗？");
     }
 
     @Test

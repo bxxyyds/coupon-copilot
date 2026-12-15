@@ -14,6 +14,7 @@ import com.couponcopilot.ai.llm.LlmStreamRequest;
 import com.couponcopilot.ai.llm.ToolCall;
 import com.couponcopilot.ai.rag.RagRetrievalService;
 import com.couponcopilot.ai.rag.intent.IntentRouter;
+import com.couponcopilot.ai.rag.rewrite.QueryRewriter;
 import com.couponcopilot.ai.service.AiActionConfirmService;
 import com.couponcopilot.ai.service.AiChatService;
 import com.couponcopilot.ai.service.ChatMemoryService;
@@ -357,9 +358,10 @@ class AgentV02GoldenCasesTest {
         modelProps.setSseTimeoutMs(30_000L);
         AiAgentProperties agentProps = new AiAgentProperties();
         agentProps.setMaxIterations(5);
+        QueryRewriter noopRewriter = mock(QueryRewriter.class);
         RagRetrievalService noopRag = mock(RagRetrievalService.class);
         return new AiChatService(llmClient, modelProps, agentProps, toolRegistry,
-                confirmService, chatMemoryService, new IntentRouter(), noopRag, sseExecutor, objectMapper);
+                confirmService, chatMemoryService, new IntentRouter(), noopRewriter, noopRag, sseExecutor, objectMapper);
     }
 
     @FunctionalInterface
