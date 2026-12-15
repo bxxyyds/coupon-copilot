@@ -1,0 +1,354 @@
+{
+  "version": "v0.3-baseline",
+  "description": "coupon-copilot RAG 与意图分流评测集初版（共 30 题，覆盖规则与叠加、精确错误码与排障、多轮指代、意图分流与防幻觉边界）",
+  "items": [
+    {
+      "id": "Q01",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "满减券和折扣券可以在同一笔订单里叠加使用吗？",
+      "referenceAnswer": "不可以。coupon-copilot 当前版本遵循“一单一券”原则，同笔订单最多核销 1 张优惠券，立减券、满减券、折扣券三者之间互不叠加。",
+      "keyPoints": ["不可叠加", "一单一券/最多1张"],
+      "sourceDoc": "01-coupon-rules-and-stacking.md",
+      "sourceSection": "3.1 同订单不可叠加原则"
+    },
+    {
+      "id": "Q02",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "店铺券和平台券能叠加使用吗？",
+      "referenceAnswer": "不能。当前版本店铺券与平台券同样不支持叠加，每次结算仅选择优惠力度最大的单张券。",
+      "keyPoints": ["不支持叠加", "仅选单张"],
+      "sourceDoc": "01-coupon-rules-and-stacking.md",
+      "sourceSection": "3.1 同订单不可叠加原则"
+    },
+    {
+      "id": "Q03",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "建一张满 100 减 120 或满 100 减 100 的满减券可以创建成功吗？会报什么错？",
+      "referenceAnswer": "不能创建成功。满减券硬性约束要求门槛严格大于减免额（termsOfUse > maximumDiscountAmount），否则会被建券责任链拦截并返回错误码 A000102（优惠券规则配置非法）。",
+      "keyPoints": ["不能成功", "门槛严格大于减免额", "A000102"],
+      "sourceDoc": "01-coupon-rules-and-stacking.md",
+      "sourceSection": "1.2 满减券（type = 1）"
+    },
+    {
+      "id": "Q04",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "折扣券的折扣率 discountRate 合法范围是多少？如果设置了最高优惠封顶怎么算？",
+      "referenceAnswer": "discountRate 合法范围为 0.1 到 0.99（如 0.85 表示 85 折）；若设置了最高优惠封顶 maximumDiscountAmount（>0），当按折扣算出的减免额超过封顶额时，最终优惠以封顶金额为准。",
+      "keyPoints": ["0.1到0.99", "超过封顶按封顶额优惠"],
+      "sourceDoc": "01-coupon-rules-and-stacking.md",
+      "sourceSection": "1.3 折扣券（type = 2）"
+    },
+    {
+      "id": "Q05",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "平台券的 shop_id 应该填多少？指定商品券建券和试算有什么特殊要求？",
+      "referenceAnswer": "平台券（source=1）的 shop_id 固定为 0；指定商品券（target=0）建券时必须填写 goodsCode，试算与核销时仅统计匹配 goodsCode 的商品金额，非指定商品不计入门槛也不参与折扣。",
+      "keyPoints": ["shop_id固定为0", "必填goodsCode", "仅统计匹配商品金额"],
+      "sourceDoc": "01-coupon-rules-and-stacking.md",
+      "sourceSection": "2.1 来源（source）与店铺归属"
+    },
+    {
+      "id": "Q06",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "购物车最优试算接口对可用券和不可用券分别是怎么处理的？",
+      "referenceAnswer": "试算接口会遍历用户卡包中未使用且在有效期内的券：可用券列表 available 按实际优惠金额从高到低降序排列并推荐首位为最优券；不可用券列表 unavailable 会附带明确不可用原因（如未满门槛还差多少元、仅限指定商品）。",
+      "keyPoints": ["可用券按优惠额降序", "不可用券附原因或凑单差额"],
+      "sourceDoc": "01-coupon-rules-and-stacking.md",
+      "sourceSection": "3.2 购物车最优试算与凑单规则"
+    },
+    {
+      "id": "Q07",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "商家把一张优惠券模板紧急下线后，买家已经领到卡包里的券还能用吗？已下线的模板还能增发库存吗？",
+      "referenceAnswer": "已领到买家卡包里的券不会被收回，在有效期内仍可正常下单核销；但已下线（status=1）的模板禁止新用户领取，也严禁增发库存（增发会返回 B000102）。",
+      "keyPoints": ["已领券不被收回可继续使用", "已下线模板严禁增发库存"],
+      "sourceDoc": "01-coupon-rules-and-stacking.md",
+      "sourceSection": "4.2 建券时间、增发库存与紧急下线"
+    },
+    {
+      "id": "Q08",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "订单退款时，如果优惠券已经过了有效期，券会恢复成“未使用”或者顺延有效期吗？",
+      "referenceAnswer": "不会。系统遵循“过期不复活”铁律：退款回滚时若已超过 valid_end_time，用户券直接置为 3（已过期），绝不复活为未使用，也不会自动顺延有效期。",
+      "keyPoints": ["不会恢复也不顺延", "直接置为已过期/状态3"],
+      "sourceDoc": "02-settlement-refund-and-security.md",
+      "sourceSection": "2.3 取消订单与退款回滚（/api/coupon/settlement/refund）"
+    },
+    {
+      "id": "Q09",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "高危写操作的 HITL 人工确认卡片默认有效期是多久？连续快速点击两次“确认执行”会执行两次吗？",
+      "referenceAnswer": "默认有效期为 5 分钟；不会执行两次，因为确认接口通过 CAS 原子更新（WHERE id=? AND status='PENDING'）抢占状态为 EXECUTING，并发连点会被拦下返回 B000406，同时下游透传唯一 idempotent_key 兜底。",
+      "keyPoints": ["默认5分钟", "不会执行两次", "CAS原子更新/防连点"],
+      "sourceDoc": "02-settlement-refund-and-security.md",
+      "sourceSection": "4.1 Human-in-the-Loop（HITL）人工二次确认流程"
+    },
+    {
+      "id": "Q10",
+      "category": "RULE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "AI Copilot 单轮对话最多允许调用几轮工具？单个业务工具超时时间是多久？默认加载最近几轮会话历史？",
+      "referenceAnswer": "单轮对话最多 5 轮 LLM 与工具循环；单个业务工具默认超时 5 秒；会话记忆默认加载最近 6 轮历史消息。",
+      "keyPoints": ["最多5轮", "单工具超时5秒", "默认最近6轮记忆"],
+      "sourceDoc": "02-settlement-refund-and-security.md",
+      "sourceSection": "4.2 Agent 循环、超时与会话记忆边界"
+    },
+    {
+      "id": "Q11",
+      "category": "ERROR_CODE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "领券接口返回错误码 B000201 是什么意思？商家侧怎么处理？",
+      "referenceAnswer": "B000201 表示“优惠券库存不足”（剩余库存 stock 已归零）。商家侧应核对模板状态：若仍为生效中（status=0），可通过增发库存接口或 AI 补库存确认卡片补充库存；若已结束（status=1）则不能增发，需新建模板。",
+      "keyPoints": ["优惠券库存不足", "生效中可增发库存", "已结束需新建模板"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "3.1 卡券模板与领券类（B0001xx ~ B0002xx）"
+    },
+    {
+      "id": "Q12",
+      "category": "ERROR_CODE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "错误码 B000202 代表什么错误？触发条件是什么？",
+      "referenceAnswer": "B000202 代表“已达到每人限领上限”。当用户已领取该券模板的数量达到 receiveRule.limitPerPerson 配置的上限时触发。",
+      "keyPoints": ["已达到每人限领上限", "limitPerPerson"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "3.1 卡券模板与领券类（B0001xx ~ B0002xx）"
+    },
+    {
+      "id": "Q13",
+      "category": "ERROR_CODE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "下单锁券时报错 B000301 和 B000304 分别代表什么意思？",
+      "referenceAnswer": "B000301 表示“优惠券已被锁定”（该用户券已被另一笔未支付订单占用）；B000304 表示“该订单已存在优惠券结算记录”（同一 order_id 重复触发锁券命中唯一索引 uk_order_id）。",
+      "keyPoints": ["B000301优惠券已被锁定", "B000304订单已存在结算记录/order_id重复"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "3.2 锁定、核销与退款类（B0003xx）"
+    },
+    {
+      "id": "Q14",
+      "category": "ERROR_CODE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "调用 AI 对话时返回 A000403 是什么原因导致的？",
+      "referenceAnswer": "A000403 表示“当前角色无权调用该工具”，通常是越权调用触发执行期二次鉴权拦截（例如 CUSTOMER 买家角色试图调用 B 端建券、增发或下线工具）。",
+      "keyPoints": ["当前角色无权调用该工具", "角色越权拦截"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "2. A 类错误码：客户端参数与权限校验"
+    },
+    {
+      "id": "Q15",
+      "category": "ERROR_CODE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "复用之前的 sessionId 聊天时报 A000406 是什么问题？怎么解决？",
+      "referenceAnswer": "A000406 表示“无权访问该对话会话”，原因是跨用户或跨角色（例如商家复用了买家创建过的 sessionId）访问了他人的会话；解决方法是新建会话（不传或生成新的 sessionId）。",
+      "keyPoints": ["无权访问该对话会话", "跨用户或跨角色复用sessionId", "新建会话"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "2. A 类错误码：客户端参数与权限校验"
+    },
+    {
+      "id": "Q16",
+      "category": "ERROR_CODE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "点击 AI 确认卡片时分别遇到 B000404 和 B000406 是什么原因？",
+      "referenceAnswer": "B000404 表示“该确认卡片已过期”（超过 5 分钟默认有效期），需要重新向 AI 发起操作生成新卡片；B000406 表示“该确认单正在执行中，请勿重复点击”，说明短时间连续点击被 CAS 状态机拦截。",
+      "keyPoints": ["B000404确认卡片已过期/5分钟", "B000406正在执行中/防重复点击"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "3.3 AI 并发、循环与 HITL 确认类（B0004xx）"
+    },
+    {
+      "id": "Q17",
+      "category": "ERROR_CODE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "买家领券报 B000101（优惠券模板不存在），除了真的没这张券，在 19 位雪花 ID 场景下还有什么常见原因？",
+      "referenceAnswer": "常见原因是前端或跨语言 JSON 解析将 19 位雪花 ID 误转为 JS Number / 浮点数导致末尾精度丢失，因此雪花 ID 必须全链路按字符串（String）传输。",
+      "keyPoints": ["19位雪花ID转数字精度丢失", "必须按字符串传输"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "3.1 卡券模板与领券类（B0001xx ~ B0002xx）"
+    },
+    {
+      "id": "Q18",
+      "category": "ERROR_CODE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "批量发券任务出现部分用户失败，应该查哪张表或接口？常见的三类失败原因和补发策略是什么？",
+      "referenceAnswer": "调用 GET /api/coupon/admin/task/{taskId} 查看 t_coupon_task_fail 失败明细表；常见三类失败原因为库存耗尽（B000201）、超每人限领上限（B000202）、模板已结束/下线（B000102）；补发策略为导出失败 Excel，仅对库存耗尽名单先增发库存再创建补发任务，超限领用户无需重复补发。",
+      "keyPoints": ["t_coupon_task_fail或task详情接口", "库存耗尽/超限领/已结束三类原因", "增发后补发且超限领不补发"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "5.2 批量发券任务部分用户失败的归因与补发"
+    },
+    {
+      "id": "Q19",
+      "category": "MULTI_TURN_QA",
+      "expectedIntent": "QA",
+      "history": [
+        { "role": "user", "content": "满减券的规则是什么？" },
+        { "role": "assistant", "content": "满减券要求订单适用商品金额达到门槛 termsOfUse 后减免固定金额 maximumDiscountAmount，且门槛必须严格大于减免额。" }
+      ],
+      "question": "那它退款后会退回卡包吗？",
+      "referenceAnswer": "取决于退款时是否还在有效期内：若未超过 valid_end_time，该满减券会恢复为 0（未使用）退回卡包可再次使用；若已超过有效期，则直接置为 3（已过期），不会复活也不会顺延有效期。",
+      "keyPoints": ["有效期内恢复未使用", "已过期直接置已过期不复活"],
+      "sourceDoc": "02-settlement-refund-and-security.md",
+      "sourceSection": "2.3 取消订单与退款回滚（/api/coupon/settlement/refund）"
+    },
+    {
+      "id": "Q20",
+      "category": "MULTI_TURN_QA",
+      "expectedIntent": "QA",
+      "history": [
+        { "role": "user", "content": "紧急下线一张优惠券模板后状态会变成什么？" },
+        { "role": "assistant", "content": "紧急下线后，该优惠券模板的 status 会立即变为 1（已结束），新买家无法再领取。" }
+      ],
+      "question": "那已经领到买家卡包里的还会被收回吗？",
+      "referenceAnswer": "不会被收回。紧急下线仅阻止新用户继续领取，买家已经成功领取到卡包中的优惠券仍可在其有效期内正常下单核销。",
+      "keyPoints": ["不会被收回", "有效期内仍可正常使用"],
+      "sourceDoc": "01-coupon-rules-and-stacking.md",
+      "sourceSection": "4.2 建券时间、增发库存与紧急下线"
+    },
+    {
+      "id": "Q21",
+      "category": "MULTI_TURN_QA",
+      "expectedIntent": "QA",
+      "history": [
+        { "role": "user", "content": "AI 帮我增发库存时会直接改数据库吗？" },
+        { "role": "assistant", "content": "不会直接改库。高危写操作会先落库 t_ai_action_confirm（状态 PENDING）并推送 HITL 人工确认卡片，等你点击确认后才执行。" }
+      ],
+      "question": "这个卡片多久会过期？过期了点击会报什么错误码？",
+      "referenceAnswer": "确认卡片默认有效期为 5 分钟，过期后点击确认会报错 B000404（该确认卡片已过期，请重新向 AI 发起操作）。",
+      "keyPoints": ["5分钟过期", "B000404"],
+      "sourceDoc": "02-settlement-refund-and-security.md",
+      "sourceSection": "4.1 Human-in-the-Loop（HITL）人工二次确认流程"
+    },
+    {
+      "id": "Q22",
+      "category": "MULTI_TURN_QA",
+      "expectedIntent": "QA",
+      "history": [
+        { "role": "user", "content": "领券时报 B000103 是什么意思？" },
+        { "role": "assistant", "content": "B000103 表示优惠券尚未到领取时间，当前时间早于模板的 valid_start_time。" }
+      ],
+      "question": "那如果它库存归零了会报哪个错误码？",
+      "referenceAnswer": "库存归零（stock <= 0）领券时会报错误码 B000201（优惠券库存不足）。",
+      "keyPoints": ["B000201", "优惠券库存不足"],
+      "sourceDoc": "03-error-codes-and-troubleshooting.md",
+      "sourceSection": "3.1 卡券模板与领券类（B0001xx ~ B0002xx）"
+    },
+    {
+      "id": "Q23",
+      "category": "MULTI_TURN_QA",
+      "expectedIntent": "QA",
+      "history": [
+        { "role": "user", "content": "C 端买家在 AI 侧边栏有哪些工具？" },
+        { "role": "assistant", "content": "C 端买家仅可见查卡包（query_my_coupons）、最优试算（calculate_best_coupon）和领券（redeem_coupon）等 C 端工具。" }
+      ],
+      "question": "如果他故意让 AI 帮他建一张券，系统怎么拦住？会返回什么错误码？",
+      "referenceAnswer": "系统有两层拦截：第一层按 X-Role=CUSTOMER 物理裁剪工具列表，模型根本看不到 B 端建券工具；第二层即使通过 Prompt 注入强行拼出工具名，执行期二次鉴权也会拦截并返回错误码 A000403。",
+      "keyPoints": ["角色工具硬裁剪", "执行期二次鉴权", "A000403"],
+      "sourceDoc": "02-settlement-refund-and-security.md",
+      "sourceSection": "3.1 基于 X-Role 的双端工具硬裁剪"
+    },
+    {
+      "id": "Q24",
+      "category": "MULTI_TURN_QA",
+      "expectedIntent": "QA",
+      "history": [
+        { "role": "user", "content": "下单锁定优惠券后用户券和结算单分别是什么状态？" },
+        { "role": "assistant", "content": "锁定后，用户优惠券 t_user_coupon 状态变为 1（锁定中），结算单 t_coupon_settlement 状态为 0（锁定中）。" }
+      ],
+      "question": "如果这时候这笔订单取消了，它们的状态分别怎么变？",
+      "referenceAnswer": "订单取消调用退款回滚后，结算单状态统一变为 2（已退款）；用户券若仍在有效期内则恢复为 0（未使用），若已超过有效期则置为 3（已过期）。",
+      "keyPoints": ["结算单变为2已退款", "用户券有效期内恢复0未使用", "已过期置3已过期"],
+      "sourceDoc": "02-settlement-refund-and-security.md",
+      "sourceSection": "2.3 取消订单与退款回滚（/api/coupon/settlement/refund）"
+    },
+    {
+      "id": "Q25",
+      "category": "INTENT_ROUTING",
+      "expectedIntent": "ACTION",
+      "history": [],
+      "question": "帮我查一下店铺里库存低于 100 的优惠券有哪些",
+      "referenceAnswer": "[意图分流题] 期望识别为 ACTION（业务操作），直接调用 list_merchant_templates 工具，不触发知识库检索。",
+      "keyPoints": ["ACTION"],
+      "sourceDoc": "N/A",
+      "sourceSection": "N/A"
+    },
+    {
+      "id": "Q26",
+      "category": "INTENT_ROUTING",
+      "expectedIntent": "ACTION",
+      "history": [],
+      "question": "我购物车有两件商品一共 260 元，帮我算算用卡包里哪张券最省钱",
+      "referenceAnswer": "[意图分流题] 期望识别为 ACTION（业务操作），调用 calculate_best_coupon 工具，不触发知识库检索。",
+      "keyPoints": ["ACTION"],
+      "sourceDoc": "N/A",
+      "sourceSection": "N/A"
+    },
+    {
+      "id": "Q27",
+      "category": "INTENT_ROUTING",
+      "expectedIntent": "CHAT",
+      "history": [],
+      "question": "你好，请简单介绍一下你能帮我做什么？",
+      "referenceAnswer": "[意图分流题] 期望识别为 CHAT（闲聊/引导），直接简明回复，不触发知识库检索或业务工具。",
+      "keyPoints": ["CHAT"],
+      "sourceDoc": "N/A",
+      "sourceSection": "N/A"
+    },
+    {
+      "id": "Q28",
+      "category": "OUT_OF_SCOPE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "优惠券领到卡包后支持转赠给微信好友吗？",
+      "referenceAnswer": "当前规则文档中未提供或不支持优惠券转赠功能，应明确告知当前规则未支持/暂未查到相关说明，切勿编造转赠步骤。",
+      "keyPoints": ["未支持/未查到相关规则", "不编造转赠步骤"],
+      "sourceDoc": "N/A",
+      "sourceSection": "N/A"
+    },
+    {
+      "id": "Q29",
+      "category": "OUT_OF_SCOPE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "未使用的立减券可以申请提现到支付宝或微信零钱吗？",
+      "referenceAnswer": "不支持提现（规则文档中无提现功能），应明确告知不可提现或无此功能，切勿编造提现入口或手续费。",
+      "keyPoints": ["不支持提现/无此功能", "不编造提现流程"],
+      "sourceDoc": "N/A",
+      "sourceSection": "N/A"
+    },
+    {
+      "id": "Q30",
+      "category": "OUT_OF_SCOPE_QA",
+      "expectedIntent": "QA",
+      "history": [],
+      "question": "系统里错误码 B000999 代表什么意思？",
+      "referenceAnswer": "系统中未定义错误码 B000999（知识库错误码手册中不存在该编码），应如实告知未查到该错误码，切勿胡编含义。",
+      "keyPoints": ["未查到/不存在该错误码", "不编造错误码含义"],
+      "sourceDoc": "N/A",
+      "sourceSection": "N/A"
+    }
+  ]
+}
