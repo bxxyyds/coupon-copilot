@@ -1,23 +1,32 @@
 import type {
   ActionConfirmResp,
+  AiTraceDetail,
   ChatSessionItem,
+  CitationItem,
   ConfirmCardData,
   Identity,
   ToolCallBadge,
+  TraceSummary,
 } from '../types/api'
 import { buildIdentityHeaders, requestJson } from './http'
 
 export interface StreamCallbacks {
   onThinking?: (message: string) => void
+  onCitation?: (citations: CitationItem[]) => void
   onToolCall?: (badge: ToolCallBadge) => void
   onConfirmRequired?: (card: ConfirmCardData) => void
   onDelta?: (content: string) => void
+  onTrace?: (trace: TraceSummary) => void
   onDone?: (meta: {
     sessionId?: string
     traceId?: string
     model?: string
+    intent?: string
+    rewriteQuery?: string
     firstTokenMs?: number
     totalMs?: number
+    promptTokens?: number
+    completionTokens?: number
   }) => void
   onError?: (message: string) => void
 }
@@ -75,7 +84,12 @@ export async function streamAiChat(
     dataLines = []
 
     try {
-      const payload = JSON.parse(rawData) as Record<string, unknown>
+      const parsed: unknown = JSON.parse(rawData)
+      if (eventName === 'citation' && Array.isArray(parsed)) {
+        callbacks.onCitation?.(parsed as CitationItem[])
+        return
+      }
+      const payload = parsed as Record<string, unknown>
       if (eventName === 'thinking') {
         callbacks.onThinking?.(String(payload.message || '正在思考...'))
       } else if (eventName === 'tool_call') {
@@ -98,13 +112,29 @@ export async function streamAiChat(
         if (typeof payload.content === 'string') {
           callbacks.onDelta?.(payload.content)
         }
+      } else if (eventName === 'trace') {
+        callbacks.onTrace?.({
+          traceId: String(payload.traceId || ''),
+          intent: typeof payload.intent === 'string' ? payload.intent : undefined,
+          rewriteQuery: typeof payload.rewriteQuery === 'string' ? payload.rewriteQuery : undefined,
+          firstTokenMs: typeof payload.firstTokenMs === 'number' ? payload.firstTokenMs : undefined,
+          totalMs: typeof payload.totalMs === 'number' ? payload.totalMs : undefined,
+          promptTokens: typeof payload.promptTokens === 'number' ? payload.promptTokens : undefined,
+          completionTokens: typeof payload.completionTokens === 'number' ? payload.completionTokens : undefined,
+          citationCount: typeof payload.citationCount === 'number' ? payload.citationCount : undefined,
+          toolCallCount: typeof payload.toolCallCount === 'number' ? payload.toolCallCount : undefined,
+        })
       } else if (eventName === 'done') {
         callbacks.onDone?.({
           sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
           traceId: typeof payload.traceId === 'string' ? payload.traceId : undefined,
           model: typeof payload.model === 'string' ? payload.model : undefined,
+          intent: typeof payload.intent === 'string' ? payload.intent : undefined,
+          rewriteQuery: typeof payload.rewriteQuery === 'string' ? payload.rewriteQuery : undefined,
           firstTokenMs: typeof payload.firstTokenMs === 'number' ? payload.firstTokenMs : undefined,
           totalMs: typeof payload.totalMs === 'number' ? payload.totalMs : undefined,
+          promptTokens: typeof payload.promptTokens === 'number' ? payload.promptTokens : undefined,
+          completionTokens: typeof payload.completionTokens === 'number' ? payload.completionTokens : undefined,
         })
       } else if (eventName === 'error') {
         callbacks.onError?.(`[${String(payload.code || 'ERROR')}] ${String(payload.message || '对话失败')}`)
@@ -153,8 +183,11 @@ export function listAiSessions(identity: Identity) {
 }
 
 export function listAiSessionMessages(identity: Identity, sessionId: string) {
-  return requestJson<Array<{ id: string; role: 'user' | 'assistant'; content: string }>>(
-    `/api/ai/sessions/${sessionId}/messages`,
-    identity,
-  )
+  return requestJson<
+    Array<{ id: string; role: 'user' | 'assistant'; content: string; citations?: CitationItem[] | null }>
+  >(`/api/ai/sessions/${sessionId}/messages`, identity)
+}
+
+export function getAiTrace(identity: Identity, traceId: string) {
+  return requestJson<AiTraceDetail>(`/api/ai/trace/${traceId}`, identity)
 }

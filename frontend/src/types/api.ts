@@ -100,18 +100,70 @@ export interface ChatSessionItem {
   updateTime?: string
 }
 
+export interface CitationItem {
+  index: number
+  chunkId: string
+  docId?: string
+  docName: string
+  sectionTitle: string
+  snippet: string
+  score: number
+}
+
+export interface TraceSummary {
+  traceId: string
+  intent?: string
+  rewriteQuery?: string
+  firstTokenMs?: number
+  totalMs?: number
+  promptTokens?: number
+  completionTokens?: number
+  citationCount?: number
+  toolCallCount?: number
+}
+
+export interface AiTraceDetail {
+  traceId: string
+  sessionId?: string
+  userId?: string
+  rawQuery?: string
+  rewriteQuery?: string
+  intent?: string
+  ragHits?: CitationItem[] | null
+  mcpCalls?: Array<{
+    toolName?: string
+    arguments?: unknown
+    status?: string
+    durationMs?: number
+    actionId?: string
+  }> | null
+  modelName?: string
+  firstTokenMs?: number
+  totalMs?: number
+  promptTokens?: number
+  completionTokens?: number
+  status?: string
+  errorMsg?: string | null
+  createTime?: string
+}
+
 export interface ChatMessageItem {
   id: string
   role: 'user' | 'assistant'
   content: string
+  citations?: CitationItem[]
   toolCalls?: ToolCallBadge[]
   confirmCards?: ConfirmCardData[]
   thinking?: string
   error?: string
   meta?: {
     model?: string
+    intent?: string
+    rewriteQuery?: string
     firstTokenMs?: number
     totalMs?: number
+    promptTokens?: number
+    completionTokens?: number
     traceId?: string
   }
 }

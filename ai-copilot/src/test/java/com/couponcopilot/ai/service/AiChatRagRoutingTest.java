@@ -54,6 +54,8 @@ class AiChatRagRoutingTest {
     private QueryRewriter queryRewriter;
     @Mock
     private RagRetrievalService ragRetrievalService;
+    @Mock
+    private AiTraceLogService aiTraceLogService;
 
     private ThreadPoolExecutor executor;
     private AiChatService chatService;
@@ -73,12 +75,14 @@ class AiChatRagRoutingTest {
 
         chatService = new AiChatService(
                 llmClient, modelProps, agentProps, toolRegistry, actionConfirmService,
-                chatMemoryService, new IntentRouter(), queryRewriter, ragRetrievalService, executor, new ObjectMapper());
+                chatMemoryService, new IntentRouter(), queryRewriter, ragRetrievalService,
+                aiTraceLogService, executor, new ObjectMapper());
 
         when(llmClient.getModelName()).thenReturn("qwen3.5:9b");
         when(llmClient.streamChat(any(LlmStreamRequest.class), any(LlmStreamHandler.class))).thenAnswer(inv -> {
             LlmStreamHandler handler = inv.getArgument(1);
             handler.onDelta("测试回答[1]");
+            handler.onUsage(120, 35);
             handler.onComplete();
             return (Runnable) () -> {};
         });
@@ -114,6 +118,10 @@ class AiChatRagRoutingTest {
         assertThat(captor.getValue().getTools()).isEmpty();
         assertThat(captor.getValue().getMessages().get(0).getContent()).contains("【参考知识库】", "同笔订单不可叠加");
         verify(chatMemoryService).saveAssistantMessage(eq("s-qa"), eq("测试回答[1]"), any(), eq(List.of(citation)));
+        verify(aiTraceLogService).recordTrace(
+                anyString(), eq("s-qa"), eq(2001L), eq("满减券和折扣券能叠加吗？"), eq("满减券和折扣券能叠加吗？"),
+                eq("QA"), eq(List.of(citation)), any(), eq("qwen3.5:9b"),
+                any(Long.class), any(Long.class), eq(120), eq(35), eq("SUCCESS"), eq(null));
     }
 
     @Test

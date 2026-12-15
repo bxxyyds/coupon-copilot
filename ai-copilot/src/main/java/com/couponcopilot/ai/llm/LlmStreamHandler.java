@@ -19,6 +19,12 @@ public interface LlmStreamHandler {
     }
 
     /**
+     * 收到上游返回的 Token 统计时触发（OpenAI stream_options.include_usage 尾包）。
+     */
+    default void onUsage(int promptTokens, int completionTokens) {
+    }
+
+    /**
      * 流式生成正常结束且无工具调用时触发（仅触发一次）。
      */
     void onComplete();

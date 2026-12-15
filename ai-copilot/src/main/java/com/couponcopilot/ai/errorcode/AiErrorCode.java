@@ -21,6 +21,7 @@ public enum AiErrorCode implements IErrorCode {
     AI_ACTION_STATE_INVALID("B000405", "当前确认单状态不允许此操作"),
     AI_ACTION_EXECUTING("B000406", "该确认单正在执行中，请勿重复点击"),
     AI_SESSION_NOT_FOUND("B000407", "对话会话不存在"),
+    AI_TRACE_NOT_FOUND("B000408", "对话追踪记录不存在"),
     KB_DOCUMENT_DUPLICATE("B000501", "相同内容的知识库文档已存在，无需重复上传"),
     KB_DOCUMENT_NOT_FOUND("B000502", "知识库文档不存在"),
     KB_DOCUMENT_PROCESSING("B000503", "该知识库文档正在处理中，请稍后再试"),

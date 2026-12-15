@@ -43,6 +43,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -62,6 +63,7 @@ public class AiChatService {
     private final IntentRouter intentRouter;
     private final QueryRewriter queryRewriter;
     private final RagRetrievalService ragRetrievalService;
+    private final AiTraceLogService aiTraceLogService;
     private final ThreadPoolExecutor aiSseExecutor;
     private final ObjectMapper objectMapper;
 
@@ -74,6 +76,7 @@ public class AiChatService {
                          IntentRouter intentRouter,
                          QueryRewriter queryRewriter,
                          RagRetrievalService ragRetrievalService,
+                         AiTraceLogService aiTraceLogService,
                          @Qualifier("aiSseExecutor") ThreadPoolExecutor aiSseExecutor,
                          ObjectMapper objectMapper) {
         this.llmClient = llmClient;
@@ -85,6 +88,7 @@ public class AiChatService {
         this.intentRouter = intentRouter;
         this.queryRewriter = queryRewriter;
         this.ragRetrievalService = ragRetrievalService;
+        this.aiTraceLogService = aiTraceLogService;
         this.aiSseExecutor = aiSseExecutor;
         this.objectMapper = objectMapper;
     }
@@ -94,7 +98,10 @@ public class AiChatService {
      */
     public SseEmitter streamChat(ChatStreamReqDTO req) {
         // 在初始请求线程同步捕获 traceId 与用户身份，避免异步线程中丢失
-        String traceId = MDC.get(Result.TRACE_ID_MDC_KEY);
+        String mdcTraceId = MDC.get(Result.TRACE_ID_MDC_KEY);
+        String traceId = StringUtils.hasText(mdcTraceId)
+                ? mdcTraceId.trim()
+                : UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         UserInfo userInfo = UserContext.get();
         String sessionId = StringUtils.hasText(req.getSessionId())
                 ? req.getSessionId().trim()
@@ -190,6 +197,9 @@ public class AiChatService {
                 : List.of();
         List<Map<String, Object>> toolCallLogs = new ArrayList<>();
         List<CitationDTO> citations = retrieval.citations();
+        AtomicInteger promptTokensRef = new AtomicInteger(0);
+        AtomicInteger completionTokensRef = new AtomicInteger(0);
+        Long userId = toolContext.getUserInfo() != null ? toolContext.getUserInfo().getUserId() : null;
 
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
             if (emitterClosed.get()) {
@@ -198,12 +208,20 @@ public class AiChatService {
 
             RoundOutcome outcome = executeOneLlmRound(
                     conversation, toolDefs, traceId, startNanos, firstTokenMsRef,
+                    promptTokensRef, completionTokensRef,
                     emitter, emitterClosed, upstreamCancelRef, activeLatchRef);
 
             if (emitterClosed.get()) {
                 return;
             }
             if (outcome.errorCode != null) {
+                long totalMs = elapsedMs(startNanos);
+                long firstTokenMs = firstTokenMsRef.get() >= 0 ? firstTokenMsRef.get() : totalMs;
+                aiTraceLogService.recordTrace(
+                        traceId, sessionId, userId, userMessage, rewriteQuery, intent.name(),
+                        citations, toolCallLogs, llmClient.getModelName(),
+                        firstTokenMs, totalMs, promptTokensRef.get(), completionTokensRef.get(),
+                        "ERROR", outcome.errorCode + ": " + outcome.errorMessage);
                 emitErrorAndComplete(emitter, emitterClosed, upstreamCancelRef,
                         outcome.errorCode, outcome.errorMessage, traceId);
                 return;
@@ -216,10 +234,32 @@ public class AiChatService {
                     firstTokenMsRef.compareAndSet(-1L, elapsedMs(startNanos));
                     sendEvent(emitter, emitterClosed, upstreamCancelRef, "delta", Map.of("content", finalText));
                 }
-                // 本轮未请求工具，说明模型已输出最终回答，先持久化 assistant 回复（含 citations）再推送 done
+                // 本轮未请求工具，说明模型已输出最终回答，先持久化 assistant 回复（含 citations）再落 Trace 并推送 trace + done
                 if (persistMemory && StringUtils.hasText(finalText)) {
                     chatMemoryService.saveAssistantMessage(sessionId, finalText, toolCallLogs, citations);
                 }
+                long totalMs = elapsedMs(startNanos);
+                long firstTokenMs = firstTokenMsRef.get() >= 0 ? firstTokenMsRef.get() : totalMs;
+                int promptTokens = promptTokensRef.get();
+                int completionTokens = completionTokensRef.get();
+                aiTraceLogService.recordTrace(
+                        traceId, sessionId, userId, userMessage, rewriteQuery, intent.name(),
+                        citations, toolCallLogs, llmClient.getModelName(),
+                        firstTokenMs, totalMs, promptTokens, completionTokens,
+                        "SUCCESS", null);
+
+                Map<String, Object> tracePayload = new LinkedHashMap<>();
+                tracePayload.put("traceId", traceId);
+                tracePayload.put("intent", intent.name());
+                tracePayload.put("rewriteQuery", rewriteQuery);
+                tracePayload.put("firstTokenMs", firstTokenMs);
+                tracePayload.put("totalMs", totalMs);
+                tracePayload.put("promptTokens", promptTokens);
+                tracePayload.put("completionTokens", completionTokens);
+                tracePayload.put("citationCount", citations != null ? citations.size() : 0);
+                tracePayload.put("toolCallCount", toolCallLogs.size());
+                sendEvent(emitter, emitterClosed, upstreamCancelRef, "trace", tracePayload);
+
                 Map<String, Object> donePayload = new LinkedHashMap<>();
                 donePayload.put("sessionId", sessionId);
                 donePayload.put("traceId", traceId);
@@ -227,9 +267,10 @@ public class AiChatService {
                 donePayload.put("intent", intent.name());
                 donePayload.put("rewriteQuery", rewriteQuery);
                 donePayload.put("citationCount", citations != null ? citations.size() : 0);
-                long firstTokenMs = firstTokenMsRef.get();
-                donePayload.put("firstTokenMs", firstTokenMs >= 0 ? firstTokenMs : elapsedMs(startNanos));
-                donePayload.put("totalMs", elapsedMs(startNanos));
+                donePayload.put("firstTokenMs", firstTokenMs);
+                donePayload.put("totalMs", totalMs);
+                donePayload.put("promptTokens", promptTokens);
+                donePayload.put("completionTokens", completionTokens);
                 donePayload.put("iterations", iteration);
                 sendEvent(emitter, emitterClosed, upstreamCancelRef, "done", donePayload);
                 completeEmitter(emitter, emitterClosed);
@@ -239,6 +280,14 @@ public class AiChatService {
             // 达到最大迭代次数仍要求调工具时强行中止，防止死循环烧 Token
             if (iteration >= maxIterations) {
                 log.warn("Agent reached max iterations ({}), aborting loop", maxIterations);
+                long totalMs = elapsedMs(startNanos);
+                long firstTokenMs = firstTokenMsRef.get() >= 0 ? firstTokenMsRef.get() : totalMs;
+                aiTraceLogService.recordTrace(
+                        traceId, sessionId, userId, userMessage, rewriteQuery, intent.name(),
+                        citations, toolCallLogs, llmClient.getModelName(),
+                        firstTokenMs, totalMs, promptTokensRef.get(), completionTokensRef.get(),
+                        "ERROR", AiErrorCode.AI_MAX_ITERATIONS_EXCEEDED.code() + ": "
+                                + AiErrorCode.AI_MAX_ITERATIONS_EXCEEDED.message());
                 emitErrorAndComplete(emitter, emitterClosed, upstreamCancelRef,
                         AiErrorCode.AI_MAX_ITERATIONS_EXCEEDED.code(),
                         AiErrorCode.AI_MAX_ITERATIONS_EXCEEDED.message(),
@@ -289,6 +338,7 @@ public class AiChatService {
 
                 Map<String, Object> logItem = new LinkedHashMap<>();
                 logItem.put("toolName", toolName);
+                logItem.put("arguments", parseJsonSafely(rawArgs));
                 logItem.put("status", toolEventStatus);
                 logItem.put("durationMs", toolDurationMs);
                 if (execOutcome.pendingAction != null) {
@@ -306,6 +356,8 @@ public class AiChatService {
                                             String traceId,
                                             long startNanos,
                                             AtomicLong firstTokenMsRef,
+                                            AtomicInteger promptTokensRef,
+                                            AtomicInteger completionTokensRef,
                                             SseEmitter emitter,
                                             AtomicBoolean emitterClosed,
                                             AtomicReference<Runnable> upstreamCancelRef,
@@ -340,6 +392,12 @@ public class AiChatService {
             public void onToolCalls(List<ToolCall> toolCalls) {
                 toolCallsRef.set(toolCalls);
                 latch.countDown();
+            }
+
+            @Override
+            public void onUsage(int promptTokens, int completionTokens) {
+                promptTokensRef.addAndGet(Math.max(0, promptTokens));
+                completionTokensRef.addAndGet(Math.max(0, completionTokens));
             }
 
             @Override

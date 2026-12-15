@@ -3,14 +3,17 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   confirmAiAction,
+  getAiTrace,
   listAiSessionMessages,
   listAiSessions,
   rejectAiAction,
   streamAiChat,
 } from '../api/aiApi'
 import type {
+  AiTraceDetail,
   ChatMessageItem,
   ChatSessionItem,
+  CitationItem,
   ConfirmCardData,
   Identity,
   ToolCallBadge,
@@ -29,11 +32,13 @@ function generateSessionId(): string {
 const MERCHANT_PROMPTS = [
   '我有哪些券快没库存了？',
   '帮我查下当前店铺所有生效中的优惠券',
+  '错误码 B000201 是什么意思？',
 ]
 
 const CUSTOMER_PROMPTS = [
   '帮我查下我的卡包里有哪些未使用的券',
   '买 2 件 150 元的 SKU-001，用哪张券最省钱？',
+  '满减券和折扣券能叠加使用吗？',
 ]
 
 export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSidebarProps) {
@@ -43,6 +48,10 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [actionBusyId, setActionBusyId] = useState<string | null>(null)
+  const [expandedCiteKey, setExpandedCiteKey] = useState<string | null>(null)
+  const [openTraceIds, setOpenTraceIds] = useState<Record<string, boolean>>({})
+  const [traceCache, setTraceCache] = useState<Record<string, AiTraceDetail>>({})
+  const [traceLoadingId, setTraceLoadingId] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
   const listContainerRef = useRef<HTMLDivElement | null>(null)
@@ -102,6 +111,7 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
           id: r.id,
           role: r.role,
           content: r.content,
+          citations: Array.isArray(r.citations) ? r.citations : undefined,
         })),
       )
     } catch {
@@ -143,6 +153,9 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
         {
           onThinking: (msg) => {
             updateAssistantMessage(assistantMsgId, (m) => ({ ...m, thinking: msg }))
+          },
+          onCitation: (citations: CitationItem[]) => {
+            updateAssistantMessage(assistantMsgId, (m) => ({ ...m, citations }))
           },
           onToolCall: (badge: ToolCallBadge) => {
             updateAssistantMessage(assistantMsgId, (m) => {
@@ -262,6 +275,22 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
       })
     } finally {
       setActionBusyId(null)
+    }
+  }
+
+  const handleToggleTrace = async (traceId: string) => {
+    const nextOpen = !openTraceIds[traceId]
+    setOpenTraceIds((prev) => ({ ...prev, [traceId]: nextOpen }))
+    if (nextOpen && !traceCache[traceId]) {
+      setTraceLoadingId(traceId)
+      try {
+        const detail = await getAiTrace(identity, traceId)
+        setTraceCache((prev) => ({ ...prev, [traceId]: detail }))
+      } catch {
+        // 查询失败时保持已有的摘要信息展示
+      } finally {
+        setTraceLoadingId((cur) => (cur === traceId ? null : cur))
+      }
     }
   }
 
@@ -460,10 +489,133 @@ export function AiSidebar({ identity, externalPrompt, onActionConfirmed }: AiSid
                   </div>
                 ))}
 
-              {/* 耗时元数据 */}
+              {/* 知识库原文引用溯源标签 */}
+              {msg.citations && msg.citations.length > 0 && (
+                <div className="mt-2 border-t border-slate-200/80 pt-2">
+                  <div className="mb-1 text-[11px] font-medium text-slate-500">知识库引用溯源：</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {msg.citations.map((cite) => {
+                      const key = `${msg.id}-${cite.index}`
+                      const isExpanded = expandedCiteKey === key
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setExpandedCiteKey(isExpanded ? null : key)}
+                          className={`rounded-md border px-2 py-0.5 text-[11px] transition ${
+                            isExpanded
+                              ? 'border-indigo-400 bg-indigo-50 text-indigo-700'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          [{cite.index}] {cite.docName} ({Math.round(cite.score * 100)}%)
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {msg.citations.map((cite) => {
+                    const key = `${msg.id}-${cite.index}`
+                    if (expandedCiteKey !== key) {
+                      return null
+                    }
+                    return (
+                      <div
+                        key={`snippet-${key}`}
+                        className="mt-1.5 rounded-lg border border-indigo-100 bg-white p-2 text-xs text-slate-600"
+                      >
+                        <div className="font-semibold text-slate-800">{cite.sectionTitle}</div>
+                        <div className="mt-1 whitespace-pre-wrap leading-relaxed">{cite.snippet}</div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              {/* 耗时元数据与可折叠 Trace 观测面板 */}
               {msg.meta && (
-                <div className="mt-1.5 text-[10px] text-slate-400">
-                  {msg.meta.model} · 首包 {msg.meta.firstTokenMs}ms · 总耗时 {msg.meta.totalMs}ms
+                <div className="mt-1.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+                    <span>
+                      {msg.meta.model}
+                      {msg.meta.intent ? ` · ${msg.meta.intent}` : ''}
+                      {` · 首包 ${msg.meta.firstTokenMs ?? 0}ms · 总耗时 ${msg.meta.totalMs ?? 0}ms`}
+                      {(msg.meta.promptTokens || msg.meta.completionTokens)
+                        ? ` · Token ${msg.meta.promptTokens ?? 0}/${msg.meta.completionTokens ?? 0}`
+                        : ''}
+                    </span>
+                    {msg.meta.traceId && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleTrace(msg.meta!.traceId!)}
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 hover:bg-indigo-50"
+                      >
+                        {openTraceIds[msg.meta.traceId] ? '收起 Trace' : '查看 Trace'}
+                      </button>
+                    )}
+                  </div>
+
+                  {msg.meta.traceId && openTraceIds[msg.meta.traceId] && (
+                    <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] text-slate-600">
+                      {traceLoadingId === msg.meta.traceId ? (
+                        <div className="text-slate-400">正在加载完整 Trace...</div>
+                      ) : (
+                        (() => {
+                          const detail = traceCache[msg.meta.traceId!]
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-slate-500">
+                                <span>TraceId: {msg.meta.traceId}</span>
+                                <span>意图: {detail?.intent || msg.meta.intent || '-'}</span>
+                                <span>状态: {detail?.status || 'SUCCESS'}</span>
+                                <span>
+                                  Token: {detail?.promptTokens ?? msg.meta.promptTokens ?? 0} in /{' '}
+                                  {detail?.completionTokens ?? msg.meta.completionTokens ?? 0} out
+                                </span>
+                              </div>
+                              {(detail?.rewriteQuery || msg.meta.rewriteQuery) && (
+                                <div>
+                                  <span className="font-semibold text-slate-700">检索改写：</span>
+                                  <span>{detail?.rewriteQuery || msg.meta.rewriteQuery}</span>
+                                </div>
+                              )}
+                              <div>
+                                <span className="font-semibold text-slate-700">
+                                  RAG 召回（{detail?.ragHits?.length ?? msg.citations?.length ?? 0}）：
+                                </span>
+                                {detail?.ragHits && detail.ragHits.length > 0 ? (
+                                  <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-[10px]">
+                                    {detail.ragHits.map((h) => (
+                                      <li key={h.chunkId}>
+                                        [{h.index}] {h.docName} · {h.sectionTitle} ({h.score})
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <span className="text-slate-400">无（非 QA 或未命中）</span>
+                                )}
+                              </div>
+                              <div>
+                                <span className="font-semibold text-slate-700">
+                                  工具调用（{detail?.mcpCalls?.length ?? msg.toolCalls?.length ?? 0}）：
+                                </span>
+                                {detail?.mcpCalls && detail.mcpCalls.length > 0 ? (
+                                  <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-[10px]">
+                                    {detail.mcpCalls.map((c, idx) => (
+                                      <li key={`${c.toolName}-${idx}`}>
+                                        {c.toolName} · {c.status} · {c.durationMs ?? 0}ms
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <span className="text-slate-400">无</span>
+                                )}
+                              </div>
+                            </div>
+                          )
+                        })()
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -173,6 +173,16 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 return;
             }
 
+            // 优先解析尾包 usage（OpenAI / Ollama 常在 choices 为空的最后一个 chunk 中返回 usage）
+            JsonNode usageNode = root.get("usage");
+            if (usageNode != null && usageNode.isObject()) {
+                int promptTokens = usageNode.path("prompt_tokens").asInt(0);
+                int completionTokens = usageNode.path("completion_tokens").asInt(0);
+                if (promptTokens > 0 || completionTokens > 0) {
+                    handler.onUsage(promptTokens, completionTokens);
+                }
+            }
+
             JsonNode choices = root.get("choices");
             if (choices == null || !choices.isArray() || choices.isEmpty()) {
                 return;
@@ -213,6 +223,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", properties.getModel());
         body.put("stream", true);
+        body.put("stream_options", Map.of("include_usage", true));
         body.put("messages", streamRequest.getMessages());
         if (streamRequest.getTools() != null && !streamRequest.getTools().isEmpty()) {
             body.put("tools", streamRequest.getTools());

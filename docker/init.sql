@@ -127,3 +127,25 @@ CREATE TABLE IF NOT EXISTS t_kb_document (
     UNIQUE KEY uk_content_hash (content_hash),
     KEY idx_status_create (status, create_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='知识库文档表';
+
+-- 8. AI 全链路执行观测表（Step 24 引入）
+CREATE TABLE IF NOT EXISTS t_ai_trace_log (
+    trace_id          VARCHAR(64)  NOT NULL COMMENT '全链路TraceId主键',
+    session_id        VARCHAR(64)  NULL     COMMENT '所属会话ID',
+    user_id           BIGINT       NULL     COMMENT '用户ID',
+    raw_query         TEXT         NULL     COMMENT '用户原始提问',
+    rewrite_query     TEXT         NULL     COMMENT '多轮改写后的检索问题',
+    intent            VARCHAR(16)  NULL     COMMENT '命中意图：CHAT / QA / ACTION',
+    rag_hits_json     JSON         NULL     COMMENT '知识库召回片段与分数JSON',
+    mcp_calls_json    JSON         NULL     COMMENT '工具调用记录JSON',
+    model_name        VARCHAR(64)  NULL     COMMENT '实际执行的模型名称',
+    first_token_ms    INT          NULL     COMMENT '首包耗时（毫秒）',
+    total_ms          INT          NULL     COMMENT '总耗时（毫秒）',
+    prompt_tokens     INT          NOT NULL DEFAULT 0 COMMENT '输入Token数',
+    completion_tokens INT          NOT NULL DEFAULT 0 COMMENT '输出Token数',
+    status            VARCHAR(16)  NOT NULL DEFAULT 'SUCCESS' COMMENT '执行状态：SUCCESS / ERROR / CANCELLED',
+    error_msg         VARCHAR(512) NULL     COMMENT '错误信息',
+    create_time       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    PRIMARY KEY (trace_id),
+    KEY idx_session_create (session_id, create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI全链路执行观测表';
