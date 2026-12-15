@@ -112,3 +112,18 @@ CREATE TABLE IF NOT EXISTS t_chat_message (
     PRIMARY KEY (id),
     KEY idx_session_id (session_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI对话历史消息表';
+
+-- 7. 知识库文档管理与 SHA-256 增量去重表（Step 21 引入）
+CREATE TABLE IF NOT EXISTS t_kb_document (
+    id           BIGINT       NOT NULL COMMENT '雪花算法主键ID',
+    doc_name     VARCHAR(128) NOT NULL COMMENT '文档名称',
+    doc_type     VARCHAR(32)  NOT NULL DEFAULT 'markdown' COMMENT '文档类型：markdown / text',
+    chunk_count  INT          NOT NULL DEFAULT 0 COMMENT '分块数量',
+    content_hash VARCHAR(64)  NOT NULL COMMENT '文件内容SHA-256摘要（防重复入库）',
+    status       TINYINT      NOT NULL DEFAULT 0 COMMENT '状态：0处理中 1就绪 2失败',
+    create_time  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_content_hash (content_hash),
+    KEY idx_status_create (status, create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='知识库文档表';

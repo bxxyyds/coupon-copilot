@@ -42,6 +42,16 @@ ai:
     tool-timeout-seconds: ${AI_AGENT_TOOL_TIMEOUT_SECONDS:5}
     confirm-expire-minutes: ${AI_AGENT_CONFIRM_EXPIRE_MINUTES:5}
     memory-max-turns: ${AI_AGENT_MEMORY_MAX_TURNS:6}
+  embedding:
+    base-url: ${AI_EMBEDDING_BASE_URL:http://127.0.0.1:11434/v1}
+    api-key: ${AI_EMBEDDING_API_KEY:ollama}
+    model: ${AI_EMBEDDING_MODEL:bge-m3}
+    timeout-seconds: ${AI_EMBEDDING_TIMEOUT_SECONDS:30}
+    batch-size: ${AI_EMBEDDING_BATCH_SIZE:16}
+  qdrant:
+    base-url: ${QDRANT_BASE_URL:http://127.0.0.1:6333}
+    collection-name: ${QDRANT_COLLECTION_NAME:kb_chunk_vec}
+    timeout-seconds: ${QDRANT_TIMEOUT_SECONDS:15}
 
 springdoc:
   api-docs:

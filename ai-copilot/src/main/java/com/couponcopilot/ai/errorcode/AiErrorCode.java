@@ -21,6 +21,9 @@ public enum AiErrorCode implements IErrorCode {
     AI_ACTION_STATE_INVALID("B000405", "当前确认单状态不允许此操作"),
     AI_ACTION_EXECUTING("B000406", "该确认单正在执行中，请勿重复点击"),
     AI_SESSION_NOT_FOUND("B000407", "对话会话不存在"),
+    KB_DOCUMENT_DUPLICATE("B000501", "相同内容的知识库文档已存在，无需重复上传"),
+    KB_DOCUMENT_NOT_FOUND("B000502", "知识库文档不存在"),
+    KB_DOCUMENT_PROCESSING("B000503", "该知识库文档正在处理中，请稍后再试"),
 
     // ========== C: 下游大模型服务异常 ==========
     AI_CONFIG_MISSING("C000101", "大模型服务未配置，请先设置 AI_PRIMARY_BASE_URL / AI_PRIMARY_API_KEY / AI_PRIMARY_MODEL"),
@@ -28,7 +31,9 @@ public enum AiErrorCode implements IErrorCode {
     AI_RATE_LIMITED("C000103", "大模型请求触发限流，请稍后再试"),
     AI_MODEL_CALL_ERROR("C000104", "大模型调用失败，请稍后重试"),
     AI_MODEL_TIMEOUT("C000105", "大模型响应超时，请稍后重试"),
-    AI_TOOL_TIMEOUT("C000106", "业务工具调用超时，请稍后重试");
+    AI_TOOL_TIMEOUT("C000106", "业务工具调用超时，请稍后重试"),
+    AI_EMBEDDING_ERROR("C000201", "文本向量化（Embedding）调用失败"),
+    AI_VECTOR_STORE_ERROR("C000202", "向量数据库操作失败");
 
     private final String code;
     private final String message;

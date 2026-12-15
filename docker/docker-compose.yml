@@ -26,3 +26,14 @@ services:
       timeout: 3s
       retries: 20
       start_period: 15s
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: coupon-copilot-qdrant
+    profiles: ["vector"]
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - ./data/qdrant:/qdrant/storage
