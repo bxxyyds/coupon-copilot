@@ -35,9 +35,9 @@ public class AiRagProperties {
     private boolean rewriteEnabled = true;
 
     /**
-     * 问题改写超时时间（秒），超时后降级回退原问题检索。
+     * 问题改写超时时间（秒），超时后降级回退原问题检索（本地 Ollama 切换 bge-m3 与 qwen3.5:9b 需留足加载缓冲）。
      */
-    private int rewriteTimeoutSeconds = 6;
+    private int rewriteTimeoutSeconds = 15;
 
     /**
      * 改写时最多参考的历史消息条数（默认 4 条 = 最近 2 轮）。

@@ -59,7 +59,7 @@ ai:
     max-context-chars: ${AI_RAG_MAX_CONTEXT_CHARS:2200}
     max-snippet-chars: ${AI_RAG_MAX_SNIPPET_CHARS:220}
     rewrite-enabled: ${AI_RAG_REWRITE_ENABLED:true}
-    rewrite-timeout-seconds: ${AI_RAG_REWRITE_TIMEOUT_SECONDS:6}
+    rewrite-timeout-seconds: ${AI_RAG_REWRITE_TIMEOUT_SECONDS:15}
     rewrite-history-messages: ${AI_RAG_REWRITE_HISTORY_MESSAGES:4}
 
 springdoc:

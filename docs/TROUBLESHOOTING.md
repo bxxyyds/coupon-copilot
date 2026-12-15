@@ -88,3 +88,12 @@
 - **根因**：首版改写 System Prompt 末尾包含过于宽松的“如果最新提问本身已经语义完整，直接原样输出”条款，小模型误判“这个卡片多久会过期？”已语法完整而未将“这个卡片”替换为历史实体“HITL 人工确认卡片”。
 - **解决**：收紧 [QueryRewriter.java](../ai-copilot/src/main/java/com/couponcopilot/ai/rag/rewrite/QueryRewriter.java) 的 `REWRITE_SYSTEM_PROMPT`，删除宽松原样输出兜底，改为强约束“只要出现‘它/这个/那个/这个卡片’等指代词或省略主语，必须替换为历史对话中的具体业务实体名，严禁保留模糊代词”。复测后成功改写为「HITL 人工确认卡片多久会过期？过期后点击会报什么错误码？」，Top-1 命中 `4.1` 章节（score `0.7101`），准确答出 **5 分钟** 与 **`B000404`**。
 - **面试价值**：面向 7B~9B 轻量模型编写 Query Rewrite 提示词时，应优先使用**确定性正向指令（强制替换指代词）**而非含糊的豁免条件，否则模型会倾向偷懒抄原句导致 RAG 召回退化。
+
+---
+
+## #09｜16G 机器本地 Ollama 交替调用 `bge-m3` 与 `qwen3.5:9b` 触发 6s 改写超时降级
+- **阶段**：Step 25 后前端人工实测（借助 Step 24 前端 Trace 面板第一时间定位）
+- **现象**：多轮追问「这个卡片多久会过期？过期了点击会报什么错误码？」时，前端 Trace 面板显示 `首包 19380ms`，且「检索改写」仍是原句未补全「HITL 人工确认」，导致 RAG 召回跑偏到 `B0001xx` 章节，最终回答“未查到”。
+- **根因**：16G 内存开发机同时运行本地 Ollama 的 `bge-m3`（1.2GB）与 `qwen3.5:9b`（6.2GB）时，显存/内存交替换入换出存在数秒延迟；原 `ai.rag.rewrite-timeout-seconds` 仅设为 `6s`，改写请求尚未吐完即触发超时取消并静默降级回退原句。
+- **解决**：将 [AiRagProperties.java](../ai-copilot/src/main/java/com/couponcopilot/ai/config/AiRagProperties.java) 与 [application.yml](../ai-copilot/src/main/resources/application.yml) 中的默认 `rewrite-timeout-seconds` 从 `6` 调宽至 `15`（仍支持通过环境变量 `AI_RAG_REWRITE_TIMEOUT_SECONDS` 按需覆盖）。
+- **面试价值**：直观体现了全链路 Trace 面板的排障威力——10 秒内定位是“改写超时降级”而非“向量库丢数据”或“大模型胡答”；同时也说明本地小显存部署多模型时需为模型切换预留合理超时阈值。
