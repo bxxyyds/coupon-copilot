@@ -4,12 +4,16 @@ import com.couponcopilot.ai.config.AiAgentProperties;
 import com.couponcopilot.ai.config.AiModelProperties;
 import com.couponcopilot.ai.dao.entity.AiActionConfirmDO;
 import com.couponcopilot.ai.dto.req.ChatStreamReqDTO;
+import com.couponcopilot.ai.dto.resp.CitationDTO;
 import com.couponcopilot.ai.errorcode.AiErrorCode;
 import com.couponcopilot.ai.llm.ChatMessage;
 import com.couponcopilot.ai.llm.LlmClient;
 import com.couponcopilot.ai.llm.LlmStreamHandler;
 import com.couponcopilot.ai.llm.LlmStreamRequest;
 import com.couponcopilot.ai.llm.ToolCall;
+import com.couponcopilot.ai.rag.RagRetrievalService;
+import com.couponcopilot.ai.rag.intent.ChatIntent;
+import com.couponcopilot.ai.rag.intent.IntentRouter;
 import com.couponcopilot.ai.tool.AgentTool;
 import com.couponcopilot.ai.tool.ToolExecutionContext;
 import com.couponcopilot.ai.tool.ToolRegistry;
@@ -54,6 +58,8 @@ public class AiChatService {
     private final ToolRegistry toolRegistry;
     private final AiActionConfirmService actionConfirmService;
     private final ChatMemoryService chatMemoryService;
+    private final IntentRouter intentRouter;
+    private final RagRetrievalService ragRetrievalService;
     private final ThreadPoolExecutor aiSseExecutor;
     private final ObjectMapper objectMapper;
 
@@ -63,6 +69,8 @@ public class AiChatService {
                          ToolRegistry toolRegistry,
                          AiActionConfirmService actionConfirmService,
                          ChatMemoryService chatMemoryService,
+                         IntentRouter intentRouter,
+                         RagRetrievalService ragRetrievalService,
                          @Qualifier("aiSseExecutor") ThreadPoolExecutor aiSseExecutor,
                          ObjectMapper objectMapper) {
         this.llmClient = llmClient;
@@ -71,6 +79,8 @@ public class AiChatService {
         this.toolRegistry = toolRegistry;
         this.actionConfirmService = actionConfirmService;
         this.chatMemoryService = chatMemoryService;
+        this.intentRouter = intentRouter;
+        this.ragRetrievalService = ragRetrievalService;
         this.aiSseExecutor = aiSseExecutor;
         this.objectMapper = objectMapper;
     }
@@ -131,24 +141,43 @@ public class AiChatService {
         if (emitterClosed.get()) {
             return;
         }
-        sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
-                Map.of("stage", "chat", "message", "正在思考..."));
 
         // 先加载最近 N 轮历史消息，再落库本轮 user 消息，防止本轮提问重复出现两次
-        List<ChatMessage> conversation = new ArrayList<>();
-        conversation.add(ChatMessage.system(buildSystemPrompt(toolContext.getUserInfo())));
+        List<ChatMessage> recentHistory = persistMemory
+                ? chatMemoryService.loadRecentMessages(sessionId)
+                : List.of();
         if (persistMemory) {
-            List<ChatMessage> recentHistory = chatMemoryService.loadRecentMessages(sessionId);
-            conversation.addAll(recentHistory);
             chatMemoryService.saveUserMessage(sessionId, userMessage);
         }
+
+        // 意图粗分流：CHAT（闲聊）/ QA（规则问答走向量检索）/ ACTION（业务操作走工具调用）
+        ChatIntent intent = intentRouter.route(userMessage, recentHistory);
+        sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
+                Map.of("stage", "intent", "intent", intent.name(), "message", resolveIntentMessage(intent)));
+
+        RagRetrievalService.RagRetrievalResult retrieval = RagRetrievalService.RagRetrievalResult.empty();
+        if (intent == ChatIntent.QA) {
+            sendEvent(emitter, emitterClosed, upstreamCancelRef, "thinking",
+                    Map.of("stage", "retrieve", "message", "正在检索知识库规则..."));
+            retrieval = ragRetrievalService.retrieve(userMessage);
+            if (retrieval.hasCitations()) {
+                sendEvent(emitter, emitterClosed, upstreamCancelRef, "citation", retrieval.citations());
+            }
+        }
+
+        List<ChatMessage> conversation = new ArrayList<>();
+        conversation.add(ChatMessage.system(buildSystemPrompt(toolContext.getUserInfo(), intent, retrieval)));
+        conversation.addAll(recentHistory);
         conversation.add(ChatMessage.user(userMessage));
 
         int maxIterations = Math.max(1, agentProperties.getMaxIterations());
         UserRole currentRole = toolContext.getUserInfo() != null ? toolContext.getUserInfo().getRole() : null;
-        // 发给大模型前按 X-Role 做角色级工具硬裁剪，防止跨端暴露工具 Schema
-        List<Map<String, Object>> toolDefs = toolRegistry.listOpenAiToolDefinitions(currentRole);
+        // 仅 ACTION 意图携带按 X-Role 硬裁剪后的工具列表；QA 与 CHAT 零工具，避免误调并节省上下文
+        List<Map<String, Object>> toolDefs = intent == ChatIntent.ACTION
+                ? toolRegistry.listOpenAiToolDefinitions(currentRole)
+                : List.of();
         List<Map<String, Object>> toolCallLogs = new ArrayList<>();
+        List<CitationDTO> citations = retrieval.citations();
 
         for (int iteration = 1; iteration <= maxIterations; iteration++) {
             if (emitterClosed.get()) {
@@ -175,14 +204,16 @@ public class AiChatService {
                     firstTokenMsRef.compareAndSet(-1L, elapsedMs(startNanos));
                     sendEvent(emitter, emitterClosed, upstreamCancelRef, "delta", Map.of("content", finalText));
                 }
-                // 本轮未请求工具，说明模型已输出最终回答，先持久化 assistant 回复再推送 done
+                // 本轮未请求工具，说明模型已输出最终回答，先持久化 assistant 回复（含 citations）再推送 done
                 if (persistMemory && StringUtils.hasText(finalText)) {
-                    chatMemoryService.saveAssistantMessage(sessionId, finalText, toolCallLogs);
+                    chatMemoryService.saveAssistantMessage(sessionId, finalText, toolCallLogs, citations);
                 }
                 Map<String, Object> donePayload = new LinkedHashMap<>();
                 donePayload.put("sessionId", sessionId);
                 donePayload.put("traceId", traceId);
                 donePayload.put("model", llmClient.getModelName());
+                donePayload.put("intent", intent.name());
+                donePayload.put("citationCount", citations != null ? citations.size() : 0);
                 long firstTokenMs = firstTokenMsRef.get();
                 donePayload.put("firstTokenMs", firstTokenMs >= 0 ? firstTokenMs : elapsedMs(startNanos));
                 donePayload.put("totalMs", elapsedMs(startNanos));
@@ -479,7 +510,28 @@ public class AiChatService {
         }
     }
 
-    private static String buildSystemPrompt(UserInfo userInfo) {
+    private static String resolveIntentMessage(ChatIntent intent) {
+        return switch (intent) {
+            case QA -> "识别为规则/排障问答，准备检索知识库...";
+            case ACTION -> "识别为业务操作请求，准备调用业务工具...";
+            case CHAT -> "正在思考...";
+        };
+    }
+
+    private static String buildSystemPrompt(UserInfo userInfo,
+                                            ChatIntent intent,
+                                            RagRetrievalService.RagRetrievalResult retrieval) {
+        if (intent == ChatIntent.QA) {
+            if (retrieval != null && retrieval.hasCitations()) {
+                return "你是 coupon-copilot 卡券智能副驾驶的规则与排障专家。请严格依据下方【参考知识库】用简洁清晰的中文回答用户问题：\n"
+                        + "1. 必须忠实于参考知识库中的错误码、数值、状态码与规则，在引用具体结论的句末标注对应编号角标（如 [1]、[2]）。\n"
+                        + "2. 如果参考知识库中没有提及该功能或不存在用户询问的错误码，请直接明确告知「知识库中未查到相关说明/未定义该错误码」，严禁凭空编造。\n\n"
+                        + "【参考知识库】\n"
+                        + retrieval.contextText();
+            }
+            return "你是 coupon-copilot 卡券智能副驾驶的规则与排障专家。当前未能从知识库检索到与该问题直接匹配的规则文档。"
+                    + "如果用户询问了本系统特有的错误码、状态码或未公开规则，请如实告知「知识库中未查到相关说明」，切勿编造任何错误码或系统参数。";
+        }
         UserRole role = userInfo != null ? userInfo.getRole() : null;
         if (role == UserRole.MERCHANT) {
             return "你是 coupon-copilot 卡券智能副驾驶的商家运营助手。请用简洁清晰的中文回答商家问题。"

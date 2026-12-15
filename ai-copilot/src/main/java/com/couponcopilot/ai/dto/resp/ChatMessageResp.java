@@ -19,6 +19,8 @@ public class ChatMessageResp {
 
     private String content;
 
+    private JsonNode citations;
+
     private JsonNode toolCalls;
 
     private LocalDateTime createTime;

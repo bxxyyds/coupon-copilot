@@ -109,6 +109,13 @@ public class ChatMemoryService {
     }
 
     public void saveAssistantMessage(String sessionId, String content, List<Map<String, Object>> toolCallLogs) {
+        saveAssistantMessage(sessionId, content, toolCallLogs, null);
+    }
+
+    public void saveAssistantMessage(String sessionId,
+                                     String content,
+                                     List<Map<String, Object>> toolCallLogs,
+                                     Object citations) {
         if (!StringUtils.hasText(sessionId) || !StringUtils.hasText(content)) {
             return;
         }
@@ -120,10 +127,19 @@ public class ChatMemoryService {
                 log.warn("Failed to serialize toolCallLogs for session={}", sessionId);
             }
         }
+        String citationsJson = null;
+        if (citations != null && (!(citations instanceof List<?> list) || !list.isEmpty())) {
+            try {
+                citationsJson = objectMapper.writeValueAsString(citations);
+            } catch (JsonProcessingException ex) {
+                log.warn("Failed to serialize citations for session={}", sessionId);
+            }
+        }
         messageMapper.insert(ChatMessageDO.builder()
                 .sessionId(sessionId)
                 .role("assistant")
                 .content(content)
+                .citationsJson(citationsJson)
                 .toolCallsJson(toolCallsJson)
                 .build());
         sessionMapper.touchUpdateTime(sessionId);
@@ -158,6 +174,7 @@ public class ChatMemoryService {
                 .id(row.getId() != null ? String.valueOf(row.getId()) : null)
                 .role(row.getRole())
                 .content(row.getContent())
+                .citations(parseJsonSafely(row.getCitationsJson()))
                 .toolCalls(parseJsonSafely(row.getToolCallsJson()))
                 .createTime(row.getCreateTime())
                 .build()).toList();

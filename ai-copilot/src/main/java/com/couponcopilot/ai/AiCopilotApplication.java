@@ -3,6 +3,7 @@ package com.couponcopilot.ai;
 import com.couponcopilot.ai.config.AiAgentProperties;
 import com.couponcopilot.ai.config.AiEmbeddingProperties;
 import com.couponcopilot.ai.config.AiModelProperties;
+import com.couponcopilot.ai.config.AiRagProperties;
 import com.couponcopilot.ai.config.QdrantProperties;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
@@ -19,7 +20,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
         AiModelProperties.class,
         AiAgentProperties.class,
         AiEmbeddingProperties.class,
-        QdrantProperties.class
+        QdrantProperties.class,
+        AiRagProperties.class
 })
 public class AiCopilotApplication {
 
