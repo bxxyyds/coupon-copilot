@@ -151,3 +151,21 @@
 - **根因**：连接失败发生在收到 HTTP 响应之前。临时增大 Tomcat accept-count 仍有失败，尚无法确认具体系统瓶颈。复测时临时进程占用了 8081，且本地采集脚本把以 s 开头的轮次名当成同人 100 线程，导致部分试跑条件不符。
 - **解决**：核对监听进程及实际命令行，停止本次临时进程并按默认配置重启。逐轮检查 JTL 线程峰值和样本数，排除 100 线程试跑。另设预热对照组，先建立连接再同步领券。连续三轮均收到 1000 个业务响应，100 次成功、900 次售罄。原始场景的连接问题仍保留在基线报告里。
 - **面试价值**：从客户端样本、业务返回码、SQL 写次数及最终库存分别验证各层行为，避免把连接失败算成业务拦截。
+
+---
+
+## #16｜RocketMQ 新卷权限、停机和路由就绪
+- **阶段**：Step 32 本地 RocketMQ 5.3.0
+- **现象**：Broker 首次启动报 store/lock (Permission denied)，控制台末尾只有关闭时的空指针。直接停容器返回 137。重启后端口已通，按键查消息短暂返回 CODE 17。
+- **根因**：命名卷根目录属于 root，镜像进程 UID 为 3000。启动脚本没有向 JVM 转发终止信号，默认停机等待也短于本机实测的约 14 秒。监听端口早于路由可查询。
+- **解决**：用一次性容器只修改卷根目录属主，Broker 保持普通用户。用 trap 调 mqshutdown 并等待子进程，宽限期设为 30 秒。复测日志出现 Shutdown hook over。等待 clusterList 确认注册后按原键、物理 ID 查回中文 JSON。
+- **面试价值**：区分启动根因和清理阶段的次生异常。端口可连、路由就绪和实际可写需要逐层检查。
+
+---
+
+## #17｜RocketMQ 客户端传递引入重复日志桥接
+- **阶段**：Step 32 生产者集成
+- **现象**：启动 core 时提示 Standard Commons Logging discovery in action with spring-jcl。
+- **根因**：dependency:tree 显示 rocketmq-client 经 remoting、common、commons-validator 引入 commons-logging 1.2，和 Spring 的 spring-jcl 重叠。
+- **解决**：仅在 core 的 rocketmq-client 依赖排除 commons-logging。重跑全量测试与真实发送，告警消失。
+- **面试价值**：先沿依赖树定位来源，再在引入位置精确排除。

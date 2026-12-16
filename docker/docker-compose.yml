@@ -41,6 +41,56 @@ services:
       timeout: 3s
       retries: 10
 
+  namesrv:
+    image: apache/rocketmq:5.3.0
+    container_name: coupon-copilot-rmq-namesrv
+    profiles: ["mq"]
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:9876:9876"
+    environment:
+      JAVA_OPT_EXT: "-Xms64m -Xmx128m -Xmn32m -XX:ActiveProcessorCount=2"
+    stop_grace_period: 30s
+    command: ["bash", "-c", "trap 'sh mqshutdown namesrv; wait' TERM; sh mqnamesrv & wait"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "true > /dev/tcp/127.0.0.1/9876"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mq-store-init:
+    image: apache/rocketmq:5.3.0
+    profiles: ["mq"]
+    user: "0:0"
+    entrypoint: ["chown", "3000:3000", "/home/rocketmq/store"]
+    volumes:
+      - mq-store:/home/rocketmq/store
+
+  broker:
+    image: apache/rocketmq:5.3.0
+    container_name: coupon-copilot-rmq-broker
+    profiles: ["mq"]
+    mem_limit: 512m
+    depends_on:
+      mq-store-init:
+        condition: service_completed_successfully
+      namesrv:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:10911:10911"
+    environment:
+      JAVA_OPT_EXT: "-Xms128m -Xmx256m -Xmn64m -XX:ActiveProcessorCount=2 -XX:G1HeapRegionSize=2m -XX:MaxDirectMemorySize=96m"
+    stop_grace_period: 30s
+    command: ["bash", "-c", "trap 'sh mqshutdown broker; wait' TERM; sh mqbroker -c /etc/rocketmq/broker.conf & wait"]
+    volumes:
+      - ./rocketmq/broker.conf:/etc/rocketmq/broker.conf:ro
+      - mq-store:/home/rocketmq/store
+    healthcheck:
+      test: ["CMD", "bash", "-c", "true > /dev/tcp/127.0.0.1/10911"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   qdrant:
     image: qdrant/qdrant:latest
     container_name: coupon-copilot-qdrant
@@ -51,3 +101,6 @@ services:
       - "${QDRANT_PORT:-6333}:6333"
     volumes:
       - ./data/qdrant:/qdrant/storage
+
+volumes:
+  mq-store:
