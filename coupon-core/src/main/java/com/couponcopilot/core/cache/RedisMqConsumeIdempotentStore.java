@@ -7,6 +7,7 @@ import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.RedisException;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -42,6 +43,10 @@ public class RedisMqConsumeIdempotentStore implements MqConsumeIdempotentStore {
     }
 
     private long eval(String script, String key, String... args) {
+        // 幂等切面比处理器先运行，必须在第一次 Redis 调用前检查。
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new ServiceException("禁止在数据库事务中操作 MQ 消费幂等键");
+        }
         try {
             return redis.getScript().<Long>eval(RScript.Mode.READ_WRITE, script, RScript.ReturnType.LONG,
                     List.of(RedisKeyConstants.MQ_STATE + key, RedisKeyConstants.MQ_OWNER + key), (Object[]) args);

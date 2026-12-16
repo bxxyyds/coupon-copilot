@@ -102,3 +102,17 @@ docker @admin updateTopic -n namesrv:9876 -b 127.0.0.1:10911 -t cc-redeem-idem-t
 1. 首次领券成功后重发同一事件三次，检查三次都命中完成状态，落库方法只执行一次。再移除完成键模拟过期，核对重投后仍只发一张券。
 2. 临时将新模板的数据库库存设为零，验证插券回滚、两键释放。恢复库存后等待 RocketMQ 自动重试。首次消费出现一次扣库存失败日志符合预期。
 3. 模拟旧占位过期，核对旧令牌无法完成或删除新的占位。正常 mvn test 默认不运行这组外部环境测试。
+
+## Step 35 领券短事务与联合唯一索引
+
+复用上方 PowerShell 的 JDK 17 和 `$mvn`。仅在本地测试库执行，先按 Step 34 启动 MySQL、Redis、RocketMQ 并准备独立测试主题。测试会保留新建的模板与用户券。
+
+```powershell
+& $mvn -pl coupon-core -am test '-Dtest=CouponRedeemTransactionIT,MqConsumeIdempotencyIT' '-Dsurefire.failIfNoSpecifiedTests=false'
+```
+
+- CouponRedeemTransactionIT 使用店铺 9350001、用户 93500001，直接调用落库服务，绕过前置 Redis 去重。每次测试单独建模板。8 个不同消息 ID 共用同一领取序号，预期 1 个提交、7 个命中 uk_user_tpl_cnt，库存从 8 降至 7。另测零库存时插券回滚、同一消息重放及外层事务拒绝。
+- 测试专用 MyBatis 拦截器记录 SQL 准备时的 Spring 事务状态与 JDBC 自动提交开关。正常写入应看到 INSERT:true:false、UPDATE:true:false。重投冲突回滚后，核查记录的查询应为 SELECT:false:true。
+- MqConsumeIdempotencyIT 在消费者线程检查占位、清除预扣标记、确认完成三个时点，事务状态均应为 false。已有外层事务时拒绝消费，检查 Redis 状态键和持有者键均未创建。
+
+当事务提交结果未知时，不能推断数据库已经回滚。保留库存预扣，交由消息重试。只有消息 ID、用户、店铺、模板与领取序号匹配已有记录时，才将重复写入视为已成功。不同 ID 争抢同一领取序号会保留异常，需按业务键核查。

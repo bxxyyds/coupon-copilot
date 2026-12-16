@@ -4,11 +4,13 @@ import com.couponcopilot.common.context.UserContext;
 import com.couponcopilot.common.context.UserInfo;
 import com.couponcopilot.common.context.UserRole;
 import com.couponcopilot.common.exception.ServiceException;
+import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.cache.RedisKeyConstants;
 import com.couponcopilot.core.cache.RedisMqConsumeIdempotentStore;
 import com.couponcopilot.core.dto.req.CouponRedeemReq;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
 import com.couponcopilot.core.dto.resp.CouponRedeemResp;
+import com.couponcopilot.core.mq.consumer.CouponRedeemMessageHandler;
 import com.couponcopilot.core.mq.model.CouponRedeemEvent;
 import com.couponcopilot.core.mq.producer.CouponRedeemProducer;
 import com.couponcopilot.core.service.CouponCustomerService;
@@ -22,10 +24,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -49,15 +55,46 @@ class MqConsumeIdempotencyIT {
     @Autowired CouponRedeemProducer producer;
     @Autowired RedissonClient redis;
     @Autowired JdbcTemplate db;
+    @Autowired TransactionTemplate transaction;
+    @Autowired CouponRedeemMessageHandler handler;
+    @MockitoSpyBean CouponRedeemCache cache;
     @MockitoSpyBean RedisMqConsumeIdempotentStore store;
     @MockitoSpyBean CouponRedeemPersistenceService persistence;
 
     @Test
+    void rejectsOuterTransactionBeforeRedisReservation() {
+        CouponRedeemEvent event = CouponRedeemProducerTest.event();
+        String key = "redeem:test-" + UUID.randomUUID();
+        assertThrows(ServiceException.class, () ->
+                transaction.executeWithoutResult(status -> handler.consume(key, event)));
+        verify(store).acquire(eq(key), anyString());
+        verify(persistence, never()).save(event);
+        assertFalse(redis.getBucket(RedisKeyConstants.MQ_STATE + key).isExists());
+        assertFalse(redis.getBucket(RedisKeyConstants.MQ_OWNER + key).isExists());
+    }
+
+    @Test
     void replaysAndExpiredMarker() throws InterruptedException {
         long template = create();
+        // 在消费者线程采样，再由测试线程断言。保留真实 Redis 和数据库调用。
+        List<String> phases = new CopyOnWriteArrayList<>();
+        doAnswer(call -> {
+            phases.add("acquire:" + TransactionSynchronizationManager.isActualTransactionActive());
+            return call.callRealMethod();
+        }).when(store).acquire(anyString(), anyString());
+        doAnswer(call -> {
+            phases.add("cache:" + TransactionSynchronizationManager.isActualTransactionActive());
+            return call.callRealMethod();
+        }).when(cache).complete(eq(template), eq(USER), anyLong());
+        doAnswer(call -> {
+            phases.add("done:" + TransactionSynchronizationManager.isActualTransactionActive());
+            return call.callRealMethod();
+        }).when(store).complete(anyString(), anyString());
         String key = redeem(template);
         RBucket<String> state = redis.getBucket(RedisKeyConstants.MQ_STATE + key);
         awaitDone(state);
+        assertEquals(List.of("acquire:false", "cache:false", "done:false"), phases);
+        System.out.println("STEP35 redis transaction active " + phases);
         ArgumentCaptor<CouponRedeemEvent> saved = ArgumentCaptor.forClass(CouponRedeemEvent.class);
         verify(persistence).save(saved.capture());
         CouponRedeemEvent event = saved.getValue();

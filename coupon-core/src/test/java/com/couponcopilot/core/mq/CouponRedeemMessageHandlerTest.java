@@ -5,6 +5,7 @@ import com.couponcopilot.core.mq.consumer.CouponRedeemMessageHandler;
 import com.couponcopilot.core.mq.model.CouponRedeemEvent;
 import com.couponcopilot.core.service.CouponRedeemPersistenceService;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.TransactionSystemException;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
@@ -27,6 +28,13 @@ class CouponRedeemMessageHandlerTest {
     void propagatesSaveFailureAndKeepsReservation() {
         doThrow(new IllegalStateException()).when(persistence).save(event);
         assertThrows(IllegalStateException.class, () -> handler.consume("redeem:99", event));
+        verifyNoInteractions(cache);
+    }
+
+    @Test
+    void unknownCommitCannotClearPendingOrRefundReservation() {
+        doThrow(new TransactionSystemException("unknown")).when(persistence).save(event);
+        assertThrows(TransactionSystemException.class, () -> handler.consume("redeem:99", event));
         verifyNoInteractions(cache);
     }
 

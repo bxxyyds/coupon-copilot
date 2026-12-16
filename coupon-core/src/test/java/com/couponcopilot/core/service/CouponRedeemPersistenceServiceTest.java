@@ -10,6 +10,8 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -53,12 +55,48 @@ class CouponRedeemPersistenceServiceTest {
     }
 
     @Test
+    void rejectsAmbientTransactionBeforeWriting() {
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            assertThrows(ServiceException.class, () -> service.save(event));
+            verifyNoInteractions(coupons, templates);
+            verify(manager, never()).getTransaction(any());
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
+    @Test
+    void insertFailureRollsBackWithoutDeductingStock() {
+        when(coupons.insert(any(UserCouponDO.class))).thenReturn(0);
+        assertThrows(ServiceException.class, () -> service.save(event));
+        verify(manager).rollback(status);
+        verifyNoInteractions(templates);
+    }
+
+    @Test
+    void propagatesUncertainCommitWithoutRetryingWrites() {
+        when(coupons.insert(any(UserCouponDO.class))).thenReturn(1);
+        when(templates.decrementStock(0L, 123L)).thenReturn(1);
+        doThrow(new TransactionSystemException("unknown")).when(manager).commit(status);
+        assertThrows(TransactionSystemException.class, () -> service.save(event));
+        verify(coupons).insert(any(UserCouponDO.class));
+        verify(templates).decrementStock(0L, 123L);
+        verify(manager, never()).rollback(any());
+    }
+
+    @Test
     void acknowledgesOnlyTheSamePersistedEvent() {
         when(coupons.insert(any(UserCouponDO.class))).thenThrow(new DuplicateKeyException("duplicate"));
         when(coupons.exists(any())).thenReturn(true, false);
         assertDoesNotThrow(() -> service.save(event));
         assertThrows(DuplicateKeyException.class, () -> service.save(event));
-        verify(manager, times(2)).rollback(status);
+        var order = inOrder(manager, coupons);
+        for (int i = 0; i < 2; i++) {
+            order.verify(coupons).insert(any(UserCouponDO.class));
+            order.verify(manager).rollback(status);
+            order.verify(coupons).exists(any());
+        }
         verifyNoInteractions(templates);
     }
 }

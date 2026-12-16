@@ -15,6 +15,7 @@ public class CouponRedeemMessageHandler {
     @NoMQDuplicateConsume
     public void consume(String msgKey, CouponRedeemEvent event) {
         persistence.save(event);
+        // save 已提交或已核实同一消息。缓存失败交给 MQ 重投，不能回补已提交库存。
         cache.complete(event.templateId(), event.userId(), event.msgId());
     }
 }
