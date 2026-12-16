@@ -74,3 +74,31 @@ ROCKETMQ_CONSUMER_ENABLED 默认为 true。关闭该项可单独启动生产者�
 docker @admin consumerProgress -n namesrv:9876 -g cc-redeem-save-group
 docker @admin queryMsgByKey -n namesrv:9876 -t cc-coupon-redeem-topic -k 'redeem:<msgId>'
 ```
+
+## Step 34 消费幂等验真
+
+生产者使用业务键 `redeem:{msgId}`。同一事件重投时要复用原来的业务键和消息体。
+监听器校验消息后调用 Spring 管理的 CouponRedeemMessageHandler，切面只包围单条消息的业务处理。
+
+| Redis 键 | 用途 |
+|---|---|
+| `cc:idem:mq:redeem:{msgId}` | 0 表示消费中，1 表示消费完成，完成时重新计时 600 秒 |
+| `cc:idem:mq-owner:redeem:{msgId}` | 保存本次尝试的随机令牌，600 秒过期，正常完成或异常释放时删除 |
+
+处理中再次收到同一消息时，监听器请求稍后重试。已完成则直接确认。业务异常只允许当前令牌释放占位。
+Redis 不可用时不绕过检查。若数据库已经提交而完成标记写入失败，消息重投仍依靠用户券主键与唯一约束兜底。
+超过 10 分钟或键被淘汰后，消息可以再次进入业务方法，因此仍需保留数据库保护。
+
+### 本机集成测试
+
+仅使用本地测试库和独立测试主题。复用 Step 32 的 PowerShell 环境变量、`$admin` 和 `$mvn`。
+确保 MySQL、Redis 和 MQ 已启动。此测试会真实建券并保留数据，故障场景只调整测试新建的模板库存。
+
+```powershell
+docker @admin updateTopic -n namesrv:9876 -b 127.0.0.1:10911 -t cc-redeem-idem-test-topic -r 1 -w 1
+& $mvn -pl coupon-core -am test '-Dtest=MqConsumeIdempotencyIT' '-Dsurefire.failIfNoSpecifiedTests=false'
+```
+
+1. 首次领券成功后重发同一事件三次，检查三次都命中完成状态，落库方法只执行一次。再移除完成键模拟过期，核对重投后仍只发一张券。
+2. 临时将新模板的数据库库存设为零，验证插券回滚、两键释放。恢复库存后等待 RocketMQ 自动重试。首次消费出现一次扣库存失败日志符合预期。
+3. 模拟旧占位过期，核对旧令牌无法完成或删除新的占位。正常 mvn test 默认不运行这组外部环境测试。

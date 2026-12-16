@@ -1,9 +1,8 @@
 package com.couponcopilot.core.mq;
 
-import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.mq.consumer.CouponRedeemConsumer;
 import com.couponcopilot.core.mq.model.CouponRedeemEvent;
-import com.couponcopilot.core.service.CouponRedeemPersistenceService;
+import com.couponcopilot.core.mq.consumer.CouponRedeemMessageHandler;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,9 +16,8 @@ import static org.mockito.Mockito.*;
 
 class CouponRedeemConsumerTest {
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
-    private final CouponRedeemPersistenceService persistence = mock(CouponRedeemPersistenceService.class);
-    private final CouponRedeemCache cache = mock(CouponRedeemCache.class);
-    private final CouponRedeemConsumer consumer = new CouponRedeemConsumer(mapper, persistence, cache);
+    private final CouponRedeemMessageHandler handler = mock(CouponRedeemMessageHandler.class);
+    private final CouponRedeemConsumer consumer = new CouponRedeemConsumer(mapper, handler);
     private final CouponRedeemEvent event = CouponRedeemProducerTest.event();
     private final MessageExt message = new MessageExt();
 
@@ -30,24 +28,21 @@ class CouponRedeemConsumerTest {
     }
 
     @Test
-    void removesPendingOnlyAfterSave() {
+    void delegatesValidatedMessage() {
         assertEquals(CONSUME_SUCCESS, consumer.consumeMessage(List.of(message), null));
-        var order = inOrder(persistence, cache);
-        order.verify(persistence).save(event);
-        order.verify(cache).complete(123L, 7L, 99L);
+        verify(handler).consume("redeem:99", event);
     }
 
     @Test
-    void retainsReservationOnDatabaseFailure() {
-        doThrow(new IllegalStateException("db down")).when(persistence).save(event);
+    void requestsRetryOnProcessingFailure() {
+        doThrow(new IllegalStateException("db down")).when(handler).consume("redeem:99", event);
         assertEquals(RECONSUME_LATER, consumer.consumeMessage(List.of(message), null));
-        verifyNoInteractions(cache);
     }
 
     @Test
     void refusesMismatchedKey() {
         message.setKeys("redeem:98");
         assertEquals(RECONSUME_LATER, consumer.consumeMessage(List.of(message), null));
-        verifyNoInteractions(persistence, cache);
+        verifyNoInteractions(handler);
     }
 }

@@ -4,6 +4,8 @@ public final class RedisKeyConstants {
     private RedisKeyConstants() {
     }
 
+    public static final String MQ_STATE = "cc:idem:mq:";
+    public static final String MQ_OWNER = "cc:idem:mq-owner:";
     public static final String SUBMIT_LOCK = "cc:idem:submit:";
     public static final String SUBMIT_RESULT = "cc:idem:result:";
 

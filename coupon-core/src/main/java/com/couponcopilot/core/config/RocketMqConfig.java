@@ -1,9 +1,10 @@
 package com.couponcopilot.core.config;
 
-import com.couponcopilot.core.cache.CouponRedeemCache;
+import com.couponcopilot.common.idempotent.NoMQDuplicateConsumeAspect;
+import com.couponcopilot.core.cache.RedisMqConsumeIdempotentStore;
 import com.couponcopilot.core.mq.consumer.CouponRedeemConsumer;
+import com.couponcopilot.core.mq.consumer.CouponRedeemMessageHandler;
 import com.couponcopilot.core.mq.producer.CouponRedeemProducer;
-import com.couponcopilot.core.service.CouponRedeemPersistenceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.client.exception.MQClientException;
@@ -13,10 +14,12 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.util.Assert;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(prefix = "coupon.rocketmq", name = "enabled", havingValue = "true")
+@Import({NoMQDuplicateConsumeAspect.class, RedisMqConsumeIdempotentStore.class, CouponRedeemMessageHandler.class})
 @EnableConfigurationProperties(RocketMqProperties.class)
 public class RocketMqConfig {
 
@@ -46,8 +49,7 @@ public class RocketMqConfig {
     @Bean(initMethod = "start", destroyMethod = "shutdown")
     @ConditionalOnProperty(prefix = "coupon.rocketmq", name = "consumer-enabled", matchIfMissing = true)
     public DefaultMQPushConsumer redeemConsumer(RocketMqProperties properties, ObjectMapper mapper,
-                                                CouponRedeemPersistenceService persistence,
-                                                CouponRedeemCache cache) throws MQClientException {
+                                                CouponRedeemMessageHandler handler) throws MQClientException {
         Assert.hasText(properties.consumerGroup(), "领券消费组不能为空");
         DefaultMQPushConsumer consumer = new DefaultMQPushConsumer(properties.consumerGroup());
         consumer.setNamesrvAddr(properties.namesrvAddr());
@@ -57,7 +59,7 @@ public class RocketMqConfig {
         consumer.setConsumeThreadMax(4);
         consumer.setConsumeMessageBatchMaxSize(1);
         consumer.subscribe(properties.redeemTopic(), CouponRedeemProducer.TAG);
-        consumer.registerMessageListener(new CouponRedeemConsumer(mapper, persistence, cache));
+        consumer.registerMessageListener(new CouponRedeemConsumer(mapper, handler));
         return consumer;
     }
 }

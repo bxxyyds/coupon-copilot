@@ -1,8 +1,6 @@
 package com.couponcopilot.core.mq.consumer;
 
-import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.mq.model.CouponRedeemEvent;
-import com.couponcopilot.core.service.CouponRedeemPersistenceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,8 +15,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class CouponRedeemConsumer implements MessageListenerConcurrently {
     private final ObjectMapper mapper;
-    private final CouponRedeemPersistenceService persistence;
-    private final CouponRedeemCache cache;
+    private final CouponRedeemMessageHandler handler;
 
     @Override
     public ConsumeConcurrentlyStatus consumeMessage(List<MessageExt> messages, ConsumeConcurrentlyContext context) {
@@ -31,8 +28,7 @@ public class CouponRedeemConsumer implements MessageListenerConcurrently {
                         || event.validStartTime() == null || event.validEndTime() == null) {
                     throw new IllegalArgumentException("领券消息字段不完整或业务键不符");
                 }
-                persistence.save(event);
-                cache.complete(event.templateId(), event.userId(), event.msgId());
+                handler.consume(message.getKeys(), event);
             } catch (Exception ex) {
                 log.error("Retry redeem key={}, attempt={}", message.getKeys(), message.getReconsumeTimes(), ex);
                 return ConsumeConcurrentlyStatus.RECONSUME_LATER;
