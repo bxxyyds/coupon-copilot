@@ -7,6 +7,7 @@ import com.couponcopilot.common.context.UserRole;
 import com.couponcopilot.common.errorcode.BaseErrorCode;
 import com.couponcopilot.common.exception.ClientException;
 import com.couponcopilot.common.exception.ServiceException;
+import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
@@ -45,6 +46,9 @@ import static org.mockito.Mockito.when;
 class CouponTemplateServiceImplTest {
 
     @Mock
+    private CouponTemplateCache cache;
+
+    @Mock
     private CouponTemplateMapper couponTemplateMapper;
 
     private CouponTemplateServiceImpl service;
@@ -56,7 +60,7 @@ class CouponTemplateServiceImplTest {
                 new TemplateParamNotNullChainHandler(),
                 new TemplateTimeChainHandler()
         ));
-        service = new CouponTemplateServiceImpl(couponTemplateMapper, chainContext);
+        service = new CouponTemplateServiceImpl(couponTemplateMapper, chainContext, cache);
     }
 
     @AfterEach
@@ -76,11 +80,16 @@ class CouponTemplateServiceImplTest {
             return 1;
         });
 
+        CouponTemplateDO persisted = CouponTemplateDO.builder()
+                .id(1234567890123456789L).shopId(1001L).stock(500)
+                .receiveRule("{\"limitPerPerson\": 1}").build();
+        when(couponTemplateMapper.selectOne(any())).thenReturn(persisted);
         CouponTemplateCreateResp resp = service.createTemplate(req);
 
         ArgumentCaptor<CouponTemplateDO> captor = ArgumentCaptor.forClass(CouponTemplateDO.class);
         verify(couponTemplateMapper).insert(captor.capture());
         CouponTemplateDO saved = captor.getValue();
+        verify(cache).put(CouponTemplateResp.from(persisted));
         assertEquals(1001L, saved.getShopId());
         assertEquals(0, saved.getStatus());
         assertNull(saved.getGoodsCode());
@@ -89,6 +98,19 @@ class CouponTemplateServiceImplTest {
         assertEquals(1001L, resp.getShopId());
         assertEquals(0, resp.getStatus());
         assertEquals(500, resp.getStock());
+    }
+
+    @Test
+    void shouldKeepCreatedTemplateWhenWarmUpReadFails() {
+        UserContext.set(UserInfo.builder().role(UserRole.MERCHANT).userId(9001L).shopId(1001L).build());
+        when(couponTemplateMapper.insert(any(CouponTemplateDO.class))).thenAnswer(invocation -> {
+            CouponTemplateDO entity = invocation.getArgument(0);
+            entity.setId(123L);
+            return 1;
+        });
+        when(couponTemplateMapper.selectOne(any())).thenThrow(new IllegalStateException("read failed"));
+        assertEquals(123L, service.createTemplate(validReq()).getId());
+        verify(cache, never()).put(any());
     }
 
     @Test
@@ -231,6 +253,7 @@ class CouponTemplateServiceImplTest {
         CouponTemplateResp resp = service.increaseStock(req);
         assertEquals(70, resp.getStock());
         verify(couponTemplateMapper).increaseStock(1001L, 100L, 50);
+        verify(cache).invalidate(100L);
     }
 
     @Test
@@ -284,6 +307,7 @@ class CouponTemplateServiceImplTest {
         service.terminateTemplate(req);
 
         verify(couponTemplateMapper).terminateTemplate(1001L, 100L);
+        verify(cache).invalidate(100L);
     }
 
     @Test

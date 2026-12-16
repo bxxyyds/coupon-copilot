@@ -11,6 +11,7 @@ import com.couponcopilot.common.exception.ServiceException;
 import com.couponcopilot.core.common.enums.CouponSourceEnum;
 import com.couponcopilot.core.common.enums.CouponStatusEnum;
 import com.couponcopilot.core.common.enums.CouponTargetEnum;
+import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
@@ -41,6 +42,7 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
 
     private final CouponTemplateMapper couponTemplateMapper;
     private final ChainContext chainContext;
+    private final CouponTemplateCache cache;
 
     @Override
     public CouponTemplateCreateResp createTemplate(CouponTemplateCreateReq req) {
@@ -68,6 +70,16 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
                 .build();
 
         couponTemplateMapper.insert(entity);
+        // MySQL 会规范化 JSON 并按 DATETIME 精度保存时间，用落库值保证冷热查询完全一致。
+        try {
+            CouponTemplateDO persisted = selectByShopAndId(shopId, entity.getId());
+            if (persisted != null) {
+                cache.put(CouponTemplateResp.from(persisted));
+            }
+        } catch (RuntimeException ex) {
+            // 建券已提交，预热失败不能让商家误以为需要重复建券。
+            log.warn("Template warm-up failed, id={}, error={}", entity.getId(), ex.toString());
+        }
         log.info("Created coupon template id={}, shopId={}, name={}, stock={}",
                 entity.getId(), entity.getShopId(), entity.getName(), entity.getStock());
 
@@ -120,6 +132,7 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
             throw new ServiceException("优惠券模板已结束，禁止增发库存", BaseErrorCode.COUPON_TEMPLATE_ENDED);
         }
 
+        cache.invalidate(req.getTemplateId());
         CouponTemplateDO refreshed = selectByShopAndId(shopId, req.getTemplateId());
         if (refreshed == null) {
             existing.setStock(existing.getStock() + req.getDelta());
@@ -140,6 +153,7 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
         if (updated == 0) {
             throw new ServiceException("优惠券模板已结束，无需重复下线", BaseErrorCode.COUPON_TEMPLATE_ENDED);
         }
+        cache.invalidate(req.getTemplateId());
         log.info("Terminated coupon template id={}, shopId={}", req.getTemplateId(), shopId);
     }
 

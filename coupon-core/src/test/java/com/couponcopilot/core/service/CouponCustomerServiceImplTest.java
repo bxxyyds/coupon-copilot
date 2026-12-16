@@ -7,6 +7,7 @@ import com.couponcopilot.common.context.UserRole;
 import com.couponcopilot.common.errorcode.BaseErrorCode;
 import com.couponcopilot.common.exception.ClientException;
 import com.couponcopilot.common.exception.ServiceException;
+import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
@@ -47,6 +48,9 @@ import static org.mockito.Mockito.when;
 class CouponCustomerServiceImplTest {
 
     @Mock
+    private CouponTemplateCache cache;
+
+    @Mock
     private CouponTemplateMapper couponTemplateMapper;
 
     @Mock
@@ -66,13 +70,21 @@ class CouponCustomerServiceImplTest {
                 couponTemplateMapper,
                 userCouponMapper,
                 directTxTemplate,
-                new ObjectMapper()
+                new ObjectMapper(), cache
         );
     }
 
     @AfterEach
     void tearDown() {
         UserContext.clear();
+    }
+
+    @Test
+    void shouldSkipDatabaseOnCacheHit() {
+        CouponTemplateResp cached = CouponTemplateResp.from(activeTemplate(1001L, 100L, 50));
+        when(cache.get(1001L, 100L)).thenReturn(cached);
+        assertEquals(cached, service.getTemplateDetail(1001L, 100L));
+        verify(couponTemplateMapper, never()).selectOne(any());
     }
 
     @Test
@@ -84,6 +96,7 @@ class CouponCustomerServiceImplTest {
         assertEquals(100L, resp.getId());
         assertEquals(1001L, resp.getShopId());
         assertEquals(50, resp.getStock());
+        verify(cache).put(resp);
     }
 
     @Test
@@ -134,6 +147,7 @@ class CouponCustomerServiceImplTest {
 
         ArgumentCaptor<UserCouponDO> captor = ArgumentCaptor.forClass(UserCouponDO.class);
         verify(userCouponMapper).insert(captor.capture());
+        verify(cache).invalidate(100L);
         UserCouponDO saved = captor.getValue();
         assertEquals(2001L, saved.getUserId());
         assertEquals(1001L, saved.getShopId());
@@ -217,6 +231,7 @@ class CouponCustomerServiceImplTest {
         ServiceException ex = assertThrows(ServiceException.class, () -> service.redeemCoupon(req));
         assertEquals(BaseErrorCode.COUPON_STOCK_NOT_ENOUGH.code(), ex.getErrorCode());
         verify(userCouponMapper, never()).insert(any(UserCouponDO.class));
+        verify(cache, never()).invalidate(any());
     }
 
     @Test

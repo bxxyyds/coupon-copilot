@@ -17,6 +17,11 @@ spring:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
 
+coupon:
+  redis:
+    host: ${REDIS_HOST:127.0.0.1}
+    port: ${REDIS_PORT:6379}
+
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true

@@ -11,6 +11,7 @@ import com.couponcopilot.common.exception.ServiceException;
 import com.couponcopilot.core.common.enums.CouponStatusEnum;
 import com.couponcopilot.core.common.enums.UserCouponSourceEnum;
 import com.couponcopilot.core.common.enums.UserCouponStatusEnum;
+import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
@@ -48,6 +49,7 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
     private final UserCouponMapper userCouponMapper;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
+    private final CouponTemplateCache cache;
 
     @Override
     public CouponTemplateResp getTemplateDetail(Long shopId, Long templateId) {
@@ -57,11 +59,17 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         if (templateId == null) {
             throw new ClientException("优惠券模板ID不能为空");
         }
+        CouponTemplateResp cached = cache.get(shopId, templateId);
+        if (cached != null) {
+            return cached;
+        }
         CouponTemplateDO template = selectTemplateByShopAndId(shopId, templateId);
         if (template == null) {
             throw new ServiceException("优惠券模板不存在", BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND);
         }
-        return CouponTemplateResp.from(template);
+        CouponTemplateResp detail = CouponTemplateResp.from(template);
+        cache.put(detail);
+        return detail;
     }
 
     @Override
@@ -144,6 +152,7 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         if (saved == null) {
             throw new ServiceException("领券失败，请稍后重试");
         }
+        cache.invalidate(req.getTemplateId());
         log.info("Redeemed coupon userCouponId={}, userId={}, shopId={}, templateId={}, receiveCount={}",
                 saved.getId(), userId, template.getShopId(), template.getId(), saved.getReceiveCount());
         return toUserCouponResp(saved, template);

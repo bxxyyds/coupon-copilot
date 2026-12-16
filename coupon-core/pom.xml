@@ -18,6 +18,10 @@
 
     <dependencies>
         <dependency>
+            <groupId>org.redisson</groupId>
+            <artifactId>redisson</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.couponcopilot</groupId>
             <artifactId>coupon-common</artifactId>
         </dependency>

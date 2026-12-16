@@ -27,6 +27,20 @@ services:
       retries: 20
       start_period: 15s
 
+  redis:
+    image: redis:7-alpine
+    container_name: coupon-copilot-redis
+    profiles: ["base"]
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   qdrant:
     image: qdrant/qdrant:latest
     container_name: coupon-copilot-qdrant
