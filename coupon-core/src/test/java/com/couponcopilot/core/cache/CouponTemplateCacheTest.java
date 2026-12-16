@@ -30,8 +30,10 @@ class CouponTemplateCacheTest {
         when(redis.createBatch(any(BatchOptions.class))).thenReturn(batch);
         when(batch.<String, String>getMap(KEY)).thenReturn(hash);
         LocalDateTime end = LocalDateTime.of(2099, 1, 1, 0, 0);
-        cache.put(CouponTemplateResp.builder().id(123L).shopId(0L).stock(100).validEndTime(end).build());
-        verify(hash).putAllAsync(argThat(fields -> "100".equals(fields.get("stock"))
+        cache.put(CouponTemplateResp.builder().id(123L).shopId(0L).stock(100).status(0).validEndTime(end).build());
+        verify(hash).fastPutIfAbsentAsync("stock", "100");
+        verify(hash).fastPutIfAbsentAsync("status", "0");
+        verify(hash).putAllAsync(argThat(fields -> !fields.containsKey("stock") && !fields.containsKey("status")
                 && "0".equals(fields.get("shopId")) && !fields.containsKey("goodsCode")));
         verify(hash).expireAsync(end.atZone(ZoneId.of("Asia/Shanghai")).toInstant());
         verify(batch).execute();

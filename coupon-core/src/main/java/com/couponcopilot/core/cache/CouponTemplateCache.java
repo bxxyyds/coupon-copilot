@@ -59,7 +59,12 @@ public class CouponTemplateCache {
             RBatch batch = redis.createBatch(BatchOptions.defaults()
                     .executionMode(BatchOptions.ExecutionMode.IN_MEMORY_ATOMIC));
             RMapAsync<String, String> hash = batch.getMap(key(detail.getId()));
+            // 只有初始化能写入库存和状态，后续刷新不能覆盖并发预扣或下线。
+            String stock = fields.remove("stock");
+            String status = fields.remove("status");
             hash.putAllAsync(fields);
+            hash.fastPutIfAbsentAsync("stock", stock);
+            hash.fastPutIfAbsentAsync("status", status);
             hash.expireAsync(end);
             batch.execute();
         } catch (RuntimeException ex) {

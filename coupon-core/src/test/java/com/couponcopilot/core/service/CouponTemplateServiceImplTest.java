@@ -8,7 +8,9 @@ import com.couponcopilot.common.errorcode.BaseErrorCode;
 import com.couponcopilot.common.exception.ClientException;
 import com.couponcopilot.common.exception.ServiceException;
 import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
+import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.cache.CouponTemplateCache;
+import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
@@ -47,6 +49,9 @@ import static org.mockito.Mockito.when;
 class CouponTemplateServiceImplTest {
 
     @Mock
+    private CouponRedeemCache redeemCache;
+
+    @Mock
     private CouponTemplateBloomFilter bloom;
 
     @Mock
@@ -54,6 +59,9 @@ class CouponTemplateServiceImplTest {
 
     @Mock
     private CouponTemplateMapper couponTemplateMapper;
+
+    @Mock
+    private CouponTemplateQueryLock queryLock;
 
     private CouponTemplateServiceImpl service;
 
@@ -64,7 +72,9 @@ class CouponTemplateServiceImplTest {
                 new TemplateParamNotNullChainHandler(),
                 new TemplateTimeChainHandler()
         ));
-        service = new CouponTemplateServiceImpl(couponTemplateMapper, chainContext, cache, bloom);
+        org.mockito.Mockito.lenient().when(queryLock.withStockLock(any(), org.mockito.ArgumentMatchers.anyBoolean(), any()))
+                .thenAnswer(call -> call.<java.util.function.Supplier<?>>getArgument(2).get());
+        service = new CouponTemplateServiceImpl(couponTemplateMapper, chainContext, cache, bloom, redeemCache, queryLock);
     }
 
     @AfterEach
@@ -259,7 +269,8 @@ class CouponTemplateServiceImplTest {
         CouponTemplateResp resp = service.increaseStock(req);
         assertEquals(70, resp.getStock());
         verify(couponTemplateMapper).increaseStock(1001L, 100L, 50);
-        verify(cache).invalidate(100L);
+        verify(redeemCache).increase(100L, 50);
+        verify(cache).put(resp);
     }
 
     @Test
@@ -313,7 +324,7 @@ class CouponTemplateServiceImplTest {
         service.terminateTemplate(req);
 
         verify(couponTemplateMapper).terminateTemplate(1001L, 100L);
-        verify(cache).invalidate(100L);
+        verify(redeemCache).terminate(100L);
     }
 
     @Test

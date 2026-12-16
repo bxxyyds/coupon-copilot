@@ -12,7 +12,9 @@ import com.couponcopilot.core.common.enums.CouponSourceEnum;
 import com.couponcopilot.core.common.enums.CouponStatusEnum;
 import com.couponcopilot.core.common.enums.CouponTargetEnum;
 import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
+import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.cache.CouponTemplateCache;
+import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
@@ -45,6 +47,8 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
     private final ChainContext chainContext;
     private final CouponTemplateCache cache;
     private final CouponTemplateBloomFilter bloom;
+    private final CouponRedeemCache redeemCache;
+    private final CouponTemplateQueryLock queryLock;
 
     @Override
     public CouponTemplateCreateResp createTemplate(CouponTemplateCreateReq req) {
@@ -123,6 +127,10 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
         UserContext.requireRole(UserRole.MERCHANT);
         Long shopId = resolveManageShopId();
 
+        return queryLock.withStockLock(req.getTemplateId(), true, () -> increaseLocked(shopId, req));
+    }
+
+    private CouponTemplateResp increaseLocked(Long shopId, CouponTemplateIncreaseStockReq req) {
         CouponTemplateDO existing = requireActiveTemplate(shopId, req.getTemplateId(), "优惠券模板已结束，禁止增发库存");
         if (!existing.getValidEndTime().isAfter(LocalDateTime.now())) {
             throw new ServiceException("优惠券模板已过期，禁止增发库存", BaseErrorCode.COUPON_TEMPLATE_ENDED);
@@ -136,11 +144,14 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
             throw new ServiceException("优惠券模板已结束，禁止增发库存", BaseErrorCode.COUPON_TEMPLATE_ENDED);
         }
 
-        cache.invalidate(req.getTemplateId());
+        boolean cached = redeemCache.increase(req.getTemplateId(), req.getDelta());
         CouponTemplateDO refreshed = selectByShopAndId(shopId, req.getTemplateId());
         if (refreshed == null) {
             existing.setStock(existing.getStock() + req.getDelta());
             refreshed = existing;
+        }
+        if (!cached) {
+            cache.put(CouponTemplateResp.from(refreshed));
         }
         log.info("Increased coupon template stock id={}, shopId={}, delta={}, newStock={}",
                 refreshed.getId(), shopId, req.getDelta(), refreshed.getStock());
@@ -152,13 +163,20 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
         UserContext.requireRole(UserRole.MERCHANT);
         Long shopId = resolveManageShopId();
 
-        requireActiveTemplate(shopId, req.getTemplateId(), "优惠券模板已结束，无需重复下线");
-        int updated = couponTemplateMapper.terminateTemplate(shopId, req.getTemplateId());
+        queryLock.withStockLock(req.getTemplateId(), true, () -> {
+            terminateLocked(shopId, req.getTemplateId());
+            return null;
+        });
+    }
+
+    private void terminateLocked(Long shopId, Long templateId) {
+        requireActiveTemplate(shopId, templateId, "优惠券模板已结束，无需重复下线");
+        int updated = couponTemplateMapper.terminateTemplate(shopId, templateId);
         if (updated == 0) {
             throw new ServiceException("优惠券模板已结束，无需重复下线", BaseErrorCode.COUPON_TEMPLATE_ENDED);
         }
-        cache.invalidate(req.getTemplateId());
-        log.info("Terminated coupon template id={}, shopId={}", req.getTemplateId(), shopId);
+        redeemCache.terminate(templateId);
+        log.info("Terminated coupon template id={}, shopId={}", templateId, shopId);
     }
 
     private Long resolveShopIdForCreate(Integer source) {

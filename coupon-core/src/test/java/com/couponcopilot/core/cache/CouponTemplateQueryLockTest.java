@@ -16,12 +16,32 @@ import static org.mockito.Mockito.*;
 class CouponTemplateQueryLockTest {
     private final RedissonClient redis = mock(RedissonClient.class);
     private final RLock lock = mock(RLock.class);
+    private final org.redisson.api.RReadWriteLock guard = mock(org.redisson.api.RReadWriteLock.class);
     private final CouponTemplateQueryLock queryLock = new CouponTemplateQueryLock(redis);
     private final CouponTemplateResp result = new CouponTemplateResp();
 
     @BeforeEach
     void setUp() {
-        when(redis.getLock("cc:lock:tpl:query:123")).thenReturn(lock);
+        when(redis.getReadWriteLock("cc:lock:tpl:query:123")).thenReturn(guard);
+        when(guard.writeLock()).thenReturn(lock);
+    }
+
+    @Test
+    void shouldAllowConcurrentReservationsButRequireExclusiveAdministration() throws InterruptedException {
+        RLock reader = mock(RLock.class);
+        when(guard.readLock()).thenReturn(reader);
+        when(reader.tryLock(3, TimeUnit.SECONDS)).thenReturn(true);
+        when(reader.isHeldByCurrentThread()).thenReturn(true);
+        assertSame(result, queryLock.withStockLock(123L, false, () -> result));
+        verify(reader).unlock();
+        when(lock.tryLock(3, TimeUnit.SECONDS)).thenReturn(false);
+        assertThrows(ServiceException.class, () -> queryLock.withStockLock(123L, true, () -> fail()));
+    }
+
+    @Test
+    void shouldFailClosedOnStockLockOutage() throws InterruptedException {
+        when(lock.tryLock(3, TimeUnit.SECONDS)).thenThrow(new RedisException("offline"));
+        assertThrows(ServiceException.class, () -> queryLock.withStockLock(123L, true, () -> fail()));
     }
 
     @Test

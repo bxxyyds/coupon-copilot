@@ -12,6 +12,7 @@ import com.couponcopilot.core.common.enums.CouponStatusEnum;
 import com.couponcopilot.core.common.enums.UserCouponSourceEnum;
 import com.couponcopilot.core.common.enums.UserCouponStatusEnum;
 import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
+import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
@@ -32,6 +33,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
@@ -40,7 +43,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * C 端查券、搜券、领券与我的卡包服务实现（v0.1 直连 MySQL）。
+ * C 端查券、搜券、领券与我的卡包服务实现。
  */
 @Slf4j
 @Service
@@ -54,6 +57,7 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
     private final CouponTemplateCache cache;
     private final CouponTemplateBloomFilter bloom;
     private final CouponTemplateQueryLock queryLock;
+    private final CouponRedeemCache redeemCache;
 
     @Override
     public CouponTemplateResp getTemplateDetail(Long shopId, Long templateId) {
@@ -129,10 +133,7 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         UserContext.requireRole(UserRole.CUSTOMER);
         Long userId = requireCustomerUserId();
 
-        CouponTemplateDO template = selectTemplateByShopAndId(req.getShopId(), req.getTemplateId());
-        if (template == null) {
-            throw new ServiceException("优惠券模板不存在", BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND);
-        }
+        CouponTemplateResp template = getTemplateDetail(req.getShopId(), req.getTemplateId());
         if (!CouponStatusEnum.ACTIVE.getCode().equals(template.getStatus())) {
             throw new ServiceException("优惠券已下线或结束", BaseErrorCode.COUPON_TEMPLATE_ENDED);
         }
@@ -146,46 +147,63 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         }
 
         int limitPerPerson = parseLimitPerPerson(template.getReceiveRule());
-        Long receivedCount = userCouponMapper.selectCount(Wrappers.lambdaQuery(UserCouponDO.class)
-                .eq(UserCouponDO::getUserId, userId)
-                .eq(UserCouponDO::getCouponTemplateId, template.getId()));
-        if (receivedCount >= limitPerPerson) {
-            throw new ServiceException("已达到每人限领上限", BaseErrorCode.COUPON_RECEIVE_LIMIT_EXCEEDED);
+        if (limitPerPerson > 1) {
+            // 同一用户多次领取按序完成，旧请求的回滚不会误减之后的序号。
+            return queryLock.withUserLock(userId, template.getId(),
+                    () -> redeemWithStockLock(template, userId, limitPerPerson));
         }
+        return redeemWithStockLock(template, userId, limitPerPerson);
+    }
 
-        UserCouponDO saved;
+    private UserCouponResp redeemWithStockLock(CouponTemplateResp template, Long userId, int limit) {
+        return queryLock.withStockLock(template.getId(), false, () -> {
+            int sequence = redeemCache.reserve(template, userId, limit);
+            UserCouponDO coupon = UserCouponDO.builder()
+                    .userId(userId).shopId(template.getShopId()).couponTemplateId(template.getId())
+                    .receiveCount(sequence).receiveTime(LocalDateTime.now())
+                    .validStartTime(template.getValidStartTime()).validEndTime(template.getValidEndTime())
+                    .source(UserCouponSourceEnum.ACTIVE_REDEEM.getCode())
+                    .status(UserCouponStatusEnum.UNUSED.getCode()).build();
+            saveReservedCoupon(coupon);
+            return toUserCouponResp(coupon, template);
+        });
+    }
+
+    private void saveReservedCoupon(UserCouponDO coupon) {
+        Long id = coupon.getCouponTemplateId();
+        // 只有事务管理器确认回滚才能回补。提交超时等结果未知的情况留待核对。
+        class Outcome implements TransactionSynchronization {
+            private boolean rolledBack;
+
+            @Override
+            public void afterCompletion(int status) {
+                rolledBack = status == STATUS_ROLLED_BACK;
+            }
+        }
+        Outcome outcome = new Outcome();
         try {
-            // 仅将扣库存 + 写用户券放入编程式事务，任一步失败自动回滚库存
-            saved = transactionTemplate.execute(status -> {
-                int updated = couponTemplateMapper.decrementStock(req.getShopId(), req.getTemplateId());
-                if (updated == 0) {
+            transactionTemplate.executeWithoutResult(status -> {
+                TransactionSynchronizationManager.registerSynchronization(outcome);
+                if (couponTemplateMapper.decrementStock(coupon.getShopId(), id) != 1) {
                     throw new ServiceException("优惠券库存不足", BaseErrorCode.COUPON_STOCK_NOT_ENOUGH);
                 }
-                UserCouponDO userCoupon = UserCouponDO.builder()
-                        .userId(userId)
-                        .shopId(template.getShopId())
-                        .couponTemplateId(template.getId())
-                        .receiveCount((int) (receivedCount + 1))
-                        .receiveTime(now)
-                        .validStartTime(template.getValidStartTime())
-                        .validEndTime(template.getValidEndTime())
-                        .source(UserCouponSourceEnum.ACTIVE_REDEEM.getCode())
-                        .status(UserCouponStatusEnum.UNUSED.getCode())
-                        .build();
-                userCouponMapper.insert(userCoupon);
-                return userCoupon;
+                if (userCouponMapper.insert(coupon) != 1) {
+                    throw new ServiceException("领券记录保存失败");
+                }
             });
-        } catch (DuplicateKeyException ex) {
-            throw new ServiceException("领取请求过于频繁或已达限领上限，请重试", BaseErrorCode.COUPON_RECEIVE_LIMIT_EXCEEDED);
+        } catch (RuntimeException ex) {
+            boolean duplicate = ex instanceof DuplicateKeyException;
+            if (outcome.rolledBack) {
+                redeemCache.rollback(id, coupon.getUserId(), coupon.getReceiveCount(), duplicate);
+            } else {
+                log.error("Unknown commit outcome, reconcile template={}, user={}, sequence={}",
+                        id, coupon.getUserId(), coupon.getReceiveCount(), ex);
+            }
+            if (duplicate) {
+                throw new ServiceException("领取请求过于频繁或已达限领上限，请重试", BaseErrorCode.COUPON_RECEIVE_LIMIT_EXCEEDED);
+            }
+            throw ex;
         }
-
-        if (saved == null) {
-            throw new ServiceException("领券失败，请稍后重试");
-        }
-        cache.invalidate(req.getTemplateId());
-        log.info("Redeemed coupon userCouponId={}, userId={}, shopId={}, templateId={}, receiveCount={}",
-                saved.getId(), userId, template.getShopId(), template.getId(), saved.getReceiveCount());
-        return toUserCouponResp(saved, template);
     }
 
     @Override
@@ -205,7 +223,10 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
                 CouponTemplateMapper.selectMapByShopGroup(couponTemplateMapper, userCoupons);
 
         List<UserCouponResp> records = userCoupons.stream()
-                .map(uc -> toUserCouponResp(uc, templateMap.get(uc.getCouponTemplateId())))
+                .map(uc -> {
+                    CouponTemplateDO tpl = templateMap.get(uc.getCouponTemplateId());
+                    return toUserCouponResp(uc, tpl == null ? null : CouponTemplateResp.from(tpl));
+                })
                 .toList();
         return PageResp.of(page.getCurrent(), page.getSize(), page.getTotal(), records);
     }
@@ -228,7 +249,7 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         try {
             JsonNode node = objectMapper.readTree(receiveRule);
             JsonNode limitNode = node != null ? node.get("limitPerPerson") : null;
-            if (limitNode == null || !limitNode.isIntegralNumber() || limitNode.longValue() < 1) {
+            if (limitNode == null || !limitNode.isIntegralNumber() || !limitNode.canConvertToInt() || limitNode.intValue() < 1) {
                 throw new ServiceException("优惠券领取规则异常");
             }
             return limitNode.intValue();
@@ -237,7 +258,7 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         }
     }
 
-    private UserCouponResp toUserCouponResp(UserCouponDO userCoupon, CouponTemplateDO template) {
+    private UserCouponResp toUserCouponResp(UserCouponDO userCoupon, CouponTemplateResp template) {
         return UserCouponResp.builder()
                 .id(userCoupon.getId())
                 .userId(userCoupon.getUserId())

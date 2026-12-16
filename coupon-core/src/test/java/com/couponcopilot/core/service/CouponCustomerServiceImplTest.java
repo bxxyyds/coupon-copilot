@@ -8,6 +8,7 @@ import com.couponcopilot.common.errorcode.BaseErrorCode;
 import com.couponcopilot.common.exception.ClientException;
 import com.couponcopilot.common.exception.ServiceException;
 import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
+import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
@@ -33,6 +34,8 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -53,6 +56,9 @@ class CouponCustomerServiceImplTest {
     private CouponTemplateQueryLock queryLock;
 
     @Mock
+    private CouponRedeemCache redeemCache;
+
+    @Mock
     private CouponTemplateBloomFilter bloom;
 
     @Mock
@@ -71,14 +77,27 @@ class CouponCustomerServiceImplTest {
         TransactionTemplate directTxTemplate = new TransactionTemplate() {
             @Override
             public <T> T execute(TransactionCallback<T> action) throws TransactionException {
-                return action.doInTransaction(new SimpleTransactionStatus());
+                TransactionSynchronizationManager.initSynchronization();
+                try {
+                    return action.doInTransaction(new SimpleTransactionStatus());
+                } catch (RuntimeException ex) {
+                    TransactionSynchronizationManager.getSynchronizations().forEach(
+                            sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+                    throw ex;
+                } finally {
+                    TransactionSynchronizationManager.clearSynchronization();
+                }
             }
         };
+        org.mockito.Mockito.lenient().when(queryLock.withStockLock(any(), org.mockito.ArgumentMatchers.anyBoolean(), any()))
+                .thenAnswer(call -> call.<java.util.function.Supplier<?>>getArgument(2).get());
+        org.mockito.Mockito.lenient().when(queryLock.withUserLock(any(), any(), any()))
+                .thenAnswer(call -> call.<java.util.function.Supplier<?>>getArgument(2).get());
         service = new CouponCustomerServiceImpl(
                 couponTemplateMapper,
                 userCouponMapper,
                 directTxTemplate,
-                new ObjectMapper(), cache, bloom, queryLock
+                new ObjectMapper(), cache, bloom, queryLock, redeemCache
         );
     }
 
@@ -196,8 +215,8 @@ class CouponCustomerServiceImplTest {
     void shouldRedeemCouponSuccessfullyAndIncrementReceiveCount() {
         UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
         CouponTemplateDO tpl = activeTemplate(1001L, 100L, 10);
-        when(couponTemplateMapper.selectOne(any())).thenReturn(tpl);
-        when(userCouponMapper.selectCount(any())).thenReturn(1L);
+        when(cache.get(any(), any())).thenReturn(CouponTemplateResp.from(tpl));
+        when(redeemCache.reserve(any(), any(), org.mockito.Mockito.anyInt())).thenReturn(2);
         when(couponTemplateMapper.decrementStock(1001L, 100L)).thenReturn(1);
         when(userCouponMapper.insert(any(UserCouponDO.class))).thenAnswer(invocation -> {
             UserCouponDO arg = invocation.getArgument(0);
@@ -212,7 +231,7 @@ class CouponCustomerServiceImplTest {
 
         ArgumentCaptor<UserCouponDO> captor = ArgumentCaptor.forClass(UserCouponDO.class);
         verify(userCouponMapper).insert(captor.capture());
-        verify(cache).invalidate(100L);
+        verify(redeemCache).reserve(any(), org.mockito.Mockito.eq(2001L), org.mockito.Mockito.eq(2));
         UserCouponDO saved = captor.getValue();
         assertEquals(2001L, saved.getUserId());
         assertEquals(1001L, saved.getShopId());
@@ -225,6 +244,36 @@ class CouponCustomerServiceImplTest {
         assertEquals("满200减30店铺券", resp.getTemplateName());
         assertEquals(2, resp.getReceiveCount());
         assertNotNull(resp.getReceiveTime());
+    }
+
+    @Test
+    void shouldNotCompensateWhenCommitResultIsUnknown() {
+        UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
+        TransactionTemplate uncertain = new TransactionTemplate() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                TransactionSynchronizationManager.initSynchronization();
+                try {
+                    action.doInTransaction(new SimpleTransactionStatus());
+                    TransactionSynchronizationManager.getSynchronizations().forEach(
+                            sync -> sync.afterCompletion(TransactionSynchronization.STATUS_UNKNOWN));
+                    throw new org.springframework.transaction.TransactionSystemException("commit outcome unknown");
+                } finally {
+                    TransactionSynchronizationManager.clearSynchronization();
+                }
+            }
+        };
+        service = new CouponCustomerServiceImpl(couponTemplateMapper, userCouponMapper, uncertain,
+                new ObjectMapper(), cache, bloom, queryLock, redeemCache);
+        when(cache.get(1001L, 100L)).thenReturn(CouponTemplateResp.from(activeTemplate(1001L, 100L, 10)));
+        when(redeemCache.reserve(any(), any(), org.mockito.Mockito.anyInt())).thenReturn(1);
+        when(couponTemplateMapper.decrementStock(1001L, 100L)).thenReturn(1);
+        when(userCouponMapper.insert(any(UserCouponDO.class))).thenReturn(1);
+        CouponRedeemReq req = new CouponRedeemReq();
+        req.setShopId(1001L);
+        req.setTemplateId(100L);
+        assertThrows(org.springframework.transaction.TransactionSystemException.class, () -> service.redeemCoupon(req));
+        verify(redeemCache, never()).rollback(any(), any(), org.mockito.Mockito.anyInt(), org.mockito.Mockito.anyBoolean());
     }
 
     @Test
@@ -247,20 +296,20 @@ class CouponCustomerServiceImplTest {
 
         CouponTemplateDO notStarted = activeTemplate(1001L, 100L, 10);
         notStarted.setValidStartTime(LocalDateTime.now().plusHours(2));
-        when(couponTemplateMapper.selectOne(any())).thenReturn(notStarted);
+        when(cache.get(any(), any())).thenReturn(CouponTemplateResp.from(notStarted));
         ServiceException ex1 = assertThrows(ServiceException.class, () -> service.redeemCoupon(req));
         assertEquals(BaseErrorCode.COUPON_NOT_STARTED.code(), ex1.getErrorCode());
 
         CouponTemplateDO ended = activeTemplate(1001L, 100L, 10);
         ended.setStatus(1);
-        when(couponTemplateMapper.selectOne(any())).thenReturn(ended);
+        when(cache.get(any(), any())).thenReturn(CouponTemplateResp.from(ended));
         ServiceException ex2 = assertThrows(ServiceException.class, () -> service.redeemCoupon(req));
         assertEquals(BaseErrorCode.COUPON_TEMPLATE_ENDED.code(), ex2.getErrorCode());
 
         CouponTemplateDO expired = activeTemplate(1001L, 100L, 10);
         expired.setValidStartTime(LocalDateTime.now().minusDays(10));
         expired.setValidEndTime(LocalDateTime.now().minusMinutes(1));
-        when(couponTemplateMapper.selectOne(any())).thenReturn(expired);
+        when(cache.get(any(), any())).thenReturn(CouponTemplateResp.from(expired));
         ServiceException ex3 = assertThrows(ServiceException.class, () -> service.redeemCoupon(req));
         assertEquals(BaseErrorCode.COUPON_TEMPLATE_ENDED.code(), ex3.getErrorCode());
     }
@@ -269,8 +318,9 @@ class CouponCustomerServiceImplTest {
     void shouldRejectRedeemWhenReceiveLimitExceeded() {
         UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
         CouponTemplateDO tpl = activeTemplate(1001L, 100L, 10);
-        when(couponTemplateMapper.selectOne(any())).thenReturn(tpl);
-        when(userCouponMapper.selectCount(any())).thenReturn(2L);
+        when(cache.get(any(), any())).thenReturn(CouponTemplateResp.from(tpl));
+        when(redeemCache.reserve(any(), any(), org.mockito.Mockito.anyInt()))
+                .thenThrow(new ServiceException(BaseErrorCode.COUPON_RECEIVE_LIMIT_EXCEEDED));
 
         CouponRedeemReq req = new CouponRedeemReq();
         req.setShopId(1001L);
@@ -285,8 +335,8 @@ class CouponCustomerServiceImplTest {
     void shouldRejectRedeemWhenStockNotEnough() {
         UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
         CouponTemplateDO tpl = activeTemplate(1001L, 100L, 0);
-        when(couponTemplateMapper.selectOne(any())).thenReturn(tpl);
-        when(userCouponMapper.selectCount(any())).thenReturn(0L);
+        when(cache.get(any(), any())).thenReturn(CouponTemplateResp.from(tpl));
+        when(redeemCache.reserve(any(), any(), org.mockito.Mockito.anyInt())).thenReturn(1);
         when(couponTemplateMapper.decrementStock(1001L, 100L)).thenReturn(0);
 
         CouponRedeemReq req = new CouponRedeemReq();
@@ -296,15 +346,15 @@ class CouponCustomerServiceImplTest {
         ServiceException ex = assertThrows(ServiceException.class, () -> service.redeemCoupon(req));
         assertEquals(BaseErrorCode.COUPON_STOCK_NOT_ENOUGH.code(), ex.getErrorCode());
         verify(userCouponMapper, never()).insert(any(UserCouponDO.class));
-        verify(cache, never()).invalidate(any());
+        verify(redeemCache).rollback(100L, 2001L, 1, false);
     }
 
     @Test
     void shouldTranslateDuplicateKeyExceptionToReceiveLimitExceeded() {
         UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
         CouponTemplateDO tpl = activeTemplate(1001L, 100L, 10);
-        when(couponTemplateMapper.selectOne(any())).thenReturn(tpl);
-        when(userCouponMapper.selectCount(any())).thenReturn(0L);
+        when(cache.get(any(), any())).thenReturn(CouponTemplateResp.from(tpl));
+        when(redeemCache.reserve(any(), any(), org.mockito.Mockito.anyInt())).thenReturn(1);
         when(couponTemplateMapper.decrementStock(1001L, 100L)).thenReturn(1);
         when(userCouponMapper.insert(any(UserCouponDO.class))).thenThrow(new DuplicateKeyException("uk_user_tpl_cnt"));
 
@@ -314,6 +364,7 @@ class CouponCustomerServiceImplTest {
 
         ServiceException ex = assertThrows(ServiceException.class, () -> service.redeemCoupon(req));
         assertEquals(BaseErrorCode.COUPON_RECEIVE_LIMIT_EXCEEDED.code(), ex.getErrorCode());
+        verify(redeemCache).rollback(100L, 2001L, 1, true);
     }
 
     @Test
@@ -356,8 +407,8 @@ class CouponCustomerServiceImplTest {
         UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
         CouponTemplateDO platformTpl = activeTemplate(0L, 200L, 5);
         platformTpl.setSource(1);
-        when(couponTemplateMapper.selectOne(any())).thenReturn(platformTpl);
-        when(userCouponMapper.selectCount(any())).thenReturn(0L);
+        when(cache.get(any(), any())).thenReturn(CouponTemplateResp.from(platformTpl));
+        when(redeemCache.reserve(any(), any(), org.mockito.Mockito.anyInt())).thenReturn(1);
         when(couponTemplateMapper.decrementStock(0L, 200L)).thenReturn(1);
         when(userCouponMapper.insert(any(UserCouponDO.class))).thenAnswer(invocation -> {
             UserCouponDO arg = invocation.getArgument(0);
@@ -380,6 +431,7 @@ class CouponCustomerServiceImplTest {
 
     @Test
     void shouldRejectRedeemWhenTemplateNotFound() {
+        simulateLockResult(true);
         UserContext.set(UserInfo.builder().role(UserRole.CUSTOMER).userId(2001L).build());
         when(couponTemplateMapper.selectOne(any())).thenReturn(null);
 

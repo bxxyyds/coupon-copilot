@@ -138,3 +138,28 @@ WHERE sql_text LIKE CONCAT('SELECT%receive_rule%FROM t_coupon_template%shop_id%'
 -- 仅当原值为 NO 且全部采样已完成时执行下一行
 -- UPDATE performance_schema.setup_consumers SET enabled='NO' WHERE name='events_statements_history_long';
 ```
+
+## Step 30 · Redis 预扣与同步落库
+
+按第 2 节创建独立新券。保留原始 redeem-baseline 和 redeem-same-user 两份计划，先跑原始场景。限领 3 张时只将建券函数中 limitPerPerson 改为 3，使用新模板。测试结束后按第 4 节核对数据库，并对照 Redis。
+
+```powershell
+# $id 是本轮新建模板 ID，92600001 为同人场景的用户
+docker exec coupon-copilot-redis redis-cli HMGET "cc:tpl:info:$id" stock status
+docker exec coupon-copilot-redis redis-cli GET "cc:user:limit:92600001:$id"
+docker exec coupon-copilot-redis redis-cli EXPIRETIME "cc:tpl:info:$id"
+docker exec coupon-copilot-redis redis-cli EXPIRETIME "cc:user:limit:92600001:$id"
+```
+
+```sql
+-- @tpl 为本次模板 ID。多用户场景检查每人领取数量，同人场景核对领取序号。
+SELECT user_id, COUNT(*) AS issued, GROUP_CONCAT(receive_count ORDER BY receive_count) AS sequences
+FROM t_user_coupon WHERE user_id BETWEEN 92600001 AND 92601000
+AND coupon_template_id=@tpl GROUP BY user_id;
+```
+
+多用户初始库存 100，检查成功 100、库存均为 0、每人至多一张。同人限领 1 或 3 时，对照库存 99 或 97，序号为 1 或 1,2,3。记录 JTL 中 transport 的数量。通过 MyBatis DEBUG 日志在单轮窗口统计 decrementStock 的 UPDATE 及 maxReceiveCount 的 SELECT，分别表示尝试落库和用户计数冷启动查询。
+
+### 可选对照：先建连接，再同步抢券
+
+在 JMeter 中打开原始 redeem-baseline.jmx，另存为 results/warm30.jmx。线程数明确设为 1000，Ramp-up 设为 5 秒。在线程组中、领券请求之前添加一个名为 warmup 的 HTTP GET 请求，地址为 http://127.0.0.1:8081/api/coupon/health，打开 KeepAlive。集合点及业务断言仍只挂在领券请求上。非 GUI 运行时使用原有的 shopId 和新 templateId，单独指定输出路径。统计时筛选 label 等于 redeem-baseline 的 1000 条请求，另核对 warmup 成功 1000 条。不要把健康检查算入领券吞吐量。这组对照改变了连接建立方式，不能替代 Step 26 的突发建连基线。
