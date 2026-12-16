@@ -4,6 +4,7 @@ public final class RedisKeyConstants {
     private RedisKeyConstants() {
     }
 
+    public static final String TEMPLATE_QUERY_LOCK = "cc:lock:tpl:query:";
     public static final String TEMPLATE_BLOOM = "cc:bf:tpl";
     public static final String TEMPLATE_NULL = "cc:tpl:null:";
     public static final String TEMPLATE_INFO = "cc:tpl:info:";

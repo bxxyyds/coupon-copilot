@@ -107,3 +107,34 @@ GROUP BY l.object_name,l.index_name,l.lock_mode,l.lock_data;
 ```
 
 本步限领 1 张。核对 issued = users = ok 且 stock + issued = 100。查询场景不发券，核对 stock = 100、issued = 0。还需单独报告连接错误，避免仅凭库存正确就认定服务可用。
+
+## Step 29 · 100 个线程同步查询一张失效的券
+
+使用本地独占测试环境，按前文准备函数。给 coupon-core 增加启动参数 `--logging.level.com.couponcopilot.core.dao.mapper=DEBUG`。使用新建的有效测试券，建券动作会初始化当前店铺的过滤器。先确认详情可查。每轮仅删除本次测试券的详情键，保留布隆过滤器和其他缓存。
+
+```powershell
+$id = New-BenchmarkCoupon
+$detailKey = "cc:tpl:info:$id"
+$lockKey = "cc:lock:tpl:query:$id"
+Write-Host "Template $id"
+# 每轮前后分别记录 SQL 计数，以下代码块单独运行三次
+if ((docker exec coupon-copilot-redis redis-cli DEL $detailKey) -ne '1') { throw 'Expected a warm cache' }
+Invoke-CouponBenchmark query-breakdown 100 $id
+docker exec coupon-copilot-redis redis-cli EXISTS $detailKey
+docker exec coupon-copilot-redis redis-cli EXISTS $lockKey
+```
+
+检查每轮 JTL 有 100 条成功样本、线程峰值为 100，断言核对返回码、店铺和模板 ID。预期详情键存在、锁键不存在。以本轮 MyBatis 日志为准，统计带 shop_id 和 id 等值条件的详情 SELECT，排除建券和历史 ID 分页。若应用重启过，先单独删键回源一次完成店铺初始化。
+
+可在本地 MySQL 临时开启下列逐条采样。记录原开关，完成测试后恢复。历史表容量有限，测试期间避免其他请求。把 0 改为本次模板 ID，在 JMeter 开始前和结束后各查一次，预期差值 1。
+
+```sql
+SELECT enabled FROM performance_schema.setup_consumers WHERE name='events_statements_history_long';
+UPDATE performance_schema.setup_consumers SET enabled='YES' WHERE name='events_statements_history_long';
+SET @tpl = 0;
+SELECT COUNT(*) FROM performance_schema.events_statements_history_long
+WHERE sql_text LIKE CONCAT('SELECT%receive_rule%FROM t_coupon_template%shop_id%', @tpl, '%')
+  AND sql_text NOT LIKE '%performance_schema%';
+-- 仅当原值为 NO 且全部采样已完成时执行下一行
+-- UPDATE performance_schema.setup_consumers SET enabled='NO' WHERE name='events_statements_history_long';
+```

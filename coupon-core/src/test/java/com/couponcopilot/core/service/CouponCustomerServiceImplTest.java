@@ -9,6 +9,7 @@ import com.couponcopilot.common.exception.ClientException;
 import com.couponcopilot.common.exception.ServiceException;
 import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
 import com.couponcopilot.core.cache.CouponTemplateCache;
+import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
@@ -49,6 +50,9 @@ import static org.mockito.Mockito.when;
 class CouponCustomerServiceImplTest {
 
     @Mock
+    private CouponTemplateQueryLock queryLock;
+
+    @Mock
     private CouponTemplateBloomFilter bloom;
 
     @Mock
@@ -74,8 +78,44 @@ class CouponCustomerServiceImplTest {
                 couponTemplateMapper,
                 userCouponMapper,
                 directTxTemplate,
-                new ObjectMapper(), cache, bloom
+                new ObjectMapper(), cache, bloom, queryLock
         );
+    }
+
+    private void simulateLockResult(boolean acquired) {
+        when(queryLock.execute(any(), any(), any())).thenAnswer(invocation -> {
+            java.util.function.Supplier<CouponTemplateResp> action = invocation.getArgument(acquired ? 1 : 2);
+            return action.get();
+        });
+    }
+
+    @Test
+    void shouldUseDetailFilledWhileWaiting() {
+        simulateLockResult(true);
+        CouponTemplateResp cached = CouponTemplateResp.from(activeTemplate(1001L, 100L, 50));
+        when(cache.get(1001L, 100L)).thenReturn(null, cached);
+        assertEquals(cached, service.getTemplateDetail(1001L, 100L));
+        verify(couponTemplateMapper, never()).selectOne(any());
+    }
+
+    @Test
+    void shouldUseNullMarkerFilledWhileWaiting() {
+        simulateLockResult(true);
+        when(cache.isMissing(1001L, 100L)).thenReturn(false, true);
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.getTemplateDetail(1001L, 100L));
+        assertEquals(BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND.code(), ex.getErrorCode());
+        verify(couponTemplateMapper, never()).selectOne(any());
+    }
+
+    @Test
+    void shouldRecheckCacheWithoutSqlOnTimeout() {
+        simulateLockResult(false);
+        CouponTemplateResp cached = CouponTemplateResp.from(activeTemplate(1001L, 100L, 50));
+        when(cache.get(1001L, 100L)).thenReturn(null, cached);
+        assertEquals(cached, service.getTemplateDetail(1001L, 100L));
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.getTemplateDetail(1001L, 101L));
+        assertEquals(BaseErrorCode.SERVICE_ERROR.code(), ex.getErrorCode());
+        verify(couponTemplateMapper, never()).selectOne(any());
     }
 
     @AfterEach
@@ -88,11 +128,13 @@ class CouponCustomerServiceImplTest {
         CouponTemplateResp cached = CouponTemplateResp.from(activeTemplate(1001L, 100L, 50));
         when(cache.get(1001L, 100L)).thenReturn(cached);
         assertEquals(cached, service.getTemplateDetail(1001L, 100L));
+        verify(queryLock, never()).execute(any(), any(), any());
         verify(couponTemplateMapper, never()).selectOne(any());
     }
 
     @Test
     void shouldGetTemplateDetailByShopAndId() {
+        simulateLockResult(true);
         CouponTemplateDO tpl = activeTemplate(1001L, 100L, 50);
         when(couponTemplateMapper.selectOne(any())).thenReturn(tpl);
 
@@ -122,6 +164,7 @@ class CouponCustomerServiceImplTest {
 
     @Test
     void shouldThrowWhenTemplateDetailNotFound() {
+        simulateLockResult(true);
         when(couponTemplateMapper.selectOne(any())).thenReturn(null);
 
         ServiceException ex = assertThrows(ServiceException.class, () -> service.getTemplateDetail(1001L, 999L));

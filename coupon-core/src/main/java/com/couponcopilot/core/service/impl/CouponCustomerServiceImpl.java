@@ -13,6 +13,7 @@ import com.couponcopilot.core.common.enums.UserCouponSourceEnum;
 import com.couponcopilot.core.common.enums.UserCouponStatusEnum;
 import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
 import com.couponcopilot.core.cache.CouponTemplateCache;
+import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
@@ -52,6 +53,7 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
     private final ObjectMapper objectMapper;
     private final CouponTemplateCache cache;
     private final CouponTemplateBloomFilter bloom;
+    private final CouponTemplateQueryLock queryLock;
 
     @Override
     public CouponTemplateResp getTemplateDetail(Long shopId, Long templateId) {
@@ -61,12 +63,34 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         if (templateId == null) {
             throw new ClientException("优惠券模板ID不能为空");
         }
-        CouponTemplateResp cached = cache.get(shopId, templateId);
+        CouponTemplateResp cached = readCachedDetail(shopId, templateId);
         if (cached != null) {
             return cached;
         }
-        if (cache.isMissing(shopId, templateId) || bloom.definitelyAbsent(shopId, templateId)) {
+        if (bloom.definitelyAbsent(shopId, templateId)) {
             throw new ServiceException("优惠券模板不存在", BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND);
+        }
+        return queryLock.execute(templateId,
+                () -> recheckDetail(shopId, templateId, true),
+                () -> recheckDetail(shopId, templateId, false));
+    }
+
+    private CouponTemplateResp readCachedDetail(Long shopId, Long templateId) {
+        CouponTemplateResp detail = cache.get(shopId, templateId);
+        if (detail == null && cache.isMissing(shopId, templateId)) {
+            throw new ServiceException("优惠券模板不存在", BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND);
+        }
+        return detail;
+    }
+
+    private CouponTemplateResp recheckDetail(Long shopId, Long templateId, boolean allowDatabase) {
+        // 等锁期间其他线程可能已经回填详情或空值。超时者只能读缓存。
+        CouponTemplateResp cached = readCachedDetail(shopId, templateId);
+        if (cached != null) {
+            return cached;
+        }
+        if (!allowDatabase) {
+            throw new ServiceException(BaseErrorCode.SERVICE_ERROR);
         }
         CouponTemplateDO template = selectTemplateByShopAndId(shopId, templateId);
         if (template == null) {
