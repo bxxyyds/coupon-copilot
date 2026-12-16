@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   calculateBestCoupon,
   fetchMyCoupons,
@@ -33,6 +33,7 @@ const USER_COUPON_STATUS: Record<number, string> = {
 }
 
 export function CustomerPanel({ identity, refreshTick }: CustomerPanelProps) {
+  const submitting = useRef(new Set<string>())
   const [keyword, setKeyword] = useState('')
   const [coupons, setCoupons] = useState<CouponTemplate[]>([])
   const [wallet, setWallet] = useState<UserCoupon[]>([])
@@ -64,14 +65,23 @@ export function CustomerPanel({ identity, refreshTick }: CustomerPanelProps) {
   }, [identity.role, identity.userId, refreshTick])
 
   const handleRedeem = async (tpl: CouponTemplate) => {
+    const operation = ['coupon-redeem', identity.userId, tpl.shopId, tpl.id].join(':')
+    if (submitting.current.has(operation)) return
+    submitting.current.add(operation)
     setNotice(null)
     setError(null)
     try {
-      await redeemCoupon(identity, tpl.shopId, tpl.id)
+      // 响应丢失或刷新页面后仍能重试同一次领取。收到成功响应后才结束本次操作。
+      const key = sessionStorage.getItem(operation) ?? crypto.randomUUID()
+      sessionStorage.setItem(operation, key)
+      await redeemCoupon(identity, tpl.shopId, tpl.id, key)
+      sessionStorage.removeItem(operation)
       setNotice(`已成功领取「${tpl.name}」！`)
       await loadAll()
     } catch (err) {
       setError(err instanceof Error ? err.message : '领券失败')
+    } finally {
+      submitting.current.delete(operation)
     }
   }
 

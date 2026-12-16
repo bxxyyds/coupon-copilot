@@ -10,9 +10,13 @@ public enum BaseErrorCode implements IErrorCode {
     REQUEST_BODY_ERROR("A000100", "请求体格式错误"),
     INVALID_TIME_RANGE("A000101", "时间参数非法"),
     INVALID_COUPON_RULE("A000102", "优惠券规则配置非法"),
+    INVALID_IDEMPOTENT_KEY("A000103", "幂等键格式不正确"),
+    IDEMPOTENT_KEY_CONFLICT("A000104", "同一个幂等键不能用于不同的请求参数"),
     NOT_FOUND("A000404", "请求资源不存在"),
 
     // ========== B: 业务状态与系统错误 ==========
+    SUBMIT_IN_PROGRESS("B000002", "请求处理中，请稍后重试"),
+    SUBMIT_RESULT_UNKNOWN("B000003", "操作可能已完成，请先核对业务结果，勿重复提交"),
     SERVICE_ERROR("B000001", "系统繁忙，请稍后再试"),
     COUPON_TEMPLATE_NOT_FOUND("B000101", "优惠券模板不存在"),
     COUPON_TEMPLATE_ENDED("B000102", "优惠券模板已结束"),

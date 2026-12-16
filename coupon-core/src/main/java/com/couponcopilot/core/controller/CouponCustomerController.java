@@ -1,5 +1,8 @@
 package com.couponcopilot.core.controller;
 
+import com.couponcopilot.common.context.UserRole;
+import com.couponcopilot.common.idempotent.NoDuplicateSubmit;
+
 import com.couponcopilot.common.result.Result;
 import com.couponcopilot.core.dto.req.CouponRedeemReq;
 import com.couponcopilot.core.dto.req.CouponSearchReq;
@@ -44,6 +47,7 @@ public class CouponCustomerController {
     }
 
     @Operation(summary = "领取优惠券", description = "C端买家领券，需要请求头 X-Role: CUSTOMER 与 X-User-Id")
+    @NoDuplicateSubmit(UserRole.CUSTOMER)
     @PostMapping("/redeem")
     public Result<UserCouponResp> redeem(@Valid @RequestBody CouponRedeemReq req) {
         return Result.success(couponCustomerService.redeemCoupon(req));

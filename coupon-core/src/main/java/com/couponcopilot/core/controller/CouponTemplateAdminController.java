@@ -1,5 +1,8 @@
 package com.couponcopilot.core.controller;
 
+import com.couponcopilot.common.context.UserRole;
+import com.couponcopilot.common.idempotent.NoDuplicateSubmit;
+
 import com.couponcopilot.common.result.Result;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
 import com.couponcopilot.core.dto.req.CouponTemplateIncreaseStockReq;
@@ -32,6 +35,7 @@ public class CouponTemplateAdminController {
     private final CouponTemplateService couponTemplateService;
 
     @Operation(summary = "创建优惠券模板", description = "B端商家创建优惠券模板，需要请求头 X-Role: MERCHANT 与 X-Shop-Id")
+    @NoDuplicateSubmit(UserRole.MERCHANT)
     @PostMapping("/create")
     public Result<CouponTemplateCreateResp> create(@Valid @RequestBody CouponTemplateCreateReq req) {
         return Result.success(couponTemplateService.createTemplate(req));
@@ -44,12 +48,14 @@ public class CouponTemplateAdminController {
     }
 
     @Operation(summary = "增发优惠券库存", description = "仅生效中且未过期的模板允许原子增发库存")
+    @NoDuplicateSubmit(UserRole.MERCHANT)
     @PostMapping("/increase-stock")
     public Result<CouponTemplateResp> increaseStock(@Valid @RequestBody CouponTemplateIncreaseStockReq req) {
         return Result.success(couponTemplateService.increaseStock(req));
     }
 
     @Operation(summary = "紧急下线优惠券模板", description = "将生效中的优惠券模板立即置为已结束")
+    @NoDuplicateSubmit(UserRole.MERCHANT)
     @PostMapping("/terminate")
     public Result<Void> terminate(@Valid @RequestBody CouponTemplateTerminateReq req) {
         couponTemplateService.terminateTemplate(req);

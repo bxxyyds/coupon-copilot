@@ -163,3 +163,34 @@ AND coupon_template_id=@tpl GROUP BY user_id;
 ### 可选对照：先建连接，再同步抢券
 
 在 JMeter 中打开原始 redeem-baseline.jmx，另存为 results/warm30.jmx。线程数明确设为 1000，Ramp-up 设为 5 秒。在线程组中、领券请求之前添加一个名为 warmup 的 HTTP GET 请求，地址为 http://127.0.0.1:8081/api/coupon/health，打开 KeepAlive。集合点及业务断言仍只挂在领券请求上。非 GUI 运行时使用原有的 shopId 和新 templateId，单独指定输出路径。统计时筛选 label 等于 redeem-baseline 的 1000 条请求，另核对 warmup 成功 1000 条。不要把健康检查算入领券吞吐量。这组对照改变了连接建立方式，不能替代 Step 26 的突发建连基线。
+
+## Step 31 · 同一操作的并发防重与结果重放
+
+适用于建券、增发、下线、领券、锁定、核销、退款 7 个接口。用请求头 `X-Idempotent-Key` 表示一次业务操作，取 1–128 个英文字母、数字或 `._:-`。同一次操作的重试复用原值，新操作换新值。角色、用户、商家店铺和接口各自隔离。请求体按绑定后的 DTO 计算摘要。
+
+- 同 Key 不同参数返回 A000104，非法 Key 返回 A000103。已有操作在执行且等待 2 秒仍无结果时返回 B000002，稍后使用原 Key 重试。
+- 成功时缓存业务数据 24 小时，重放时使用当前请求的 TraceId。B000003 表示写入可能已完成但未能可靠保存结果，先核对业务数据，避免盲目重试。Redis 重启、键被淘汰或超出 TTL 后不能依赖该结果。
+- 不带 Key 只对同一身份、接口和参数的同时提交做非阻塞互斥，先后到达仍可执行。旧的 redeem-same-user.jmx 在本步后可能收到 B000002。测试不同业务操作时应每次生成独立 Key。
+
+### 本地复现
+
+复用第 1、2 节的环境和函数。将 New-BenchmarkCoupon 内的 limitPerPerson 临时改为 10，避免单人限领 1 张掩盖重复执行。保持初始库存 100、店铺 9260001、顾客 92600001。新模板使用新 Key。
+
+```powershell
+$id = New-BenchmarkCoupon
+$key = [guid]::NewGuid().ToString('N')
+$out = "jmeter/results/submit-$key"
+& $jm -n -t jmeter/submit-idempotent.jmx "-JtemplateId=$id" "-JidemKey=$key" -l "$out.jtl" -j "$out.log"
+$rows = Import-Csv "$out.jtl"
+$rows | Group-Object responseMessage | Select-Object Count,Name
+$headers = @{'X-Role'='CUSTOMER';'X-User-Id'='92600001';'X-Idempotent-Key'=$key}
+$body = @{shopId=9260001;templateId=$id} | ConvertTo-Json -Compress
+$r = Invoke-RestMethod "$api/redeem" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+if ($rows.Count -ne 100 -or @($rows | Where-Object { $_.success -ne 'true' -or $_.responseMessage -ne "coupon_$($r.data.id)" }).Count) { throw 'Unexpected replay result' }
+docker exec coupon-copilot-redis redis-cli HMGET "cc:tpl:info:$id" stock status
+docker exec coupon-copilot-redis redis-cli GET "cc:user:limit:92600001:$id"
+```
+
+预期 100 个成功响应只有一种 coupon_用户券ID，顺序重试复用该 ID。再按第 4 节 SQL 核实 issued = users = 1，Redis 与 MySQL 库存均为 99，用户计数为 1。100 个成功响应不代表发出了 100 张券。
+
+本次本地实测（店铺 9310001）三轮独立模板均达到上述预期。另通过本地 AI 确认单 2133191347715956737 增发 17 张，重复确认和携带落库幂等键直接重试后，库存始终为 117。执行中的锁键为 `cc:idem:submit:{digest}`，结果键为 `cc:idem:result:{digest}`，digest 使用 IdempotentKeyResolver 生成。
