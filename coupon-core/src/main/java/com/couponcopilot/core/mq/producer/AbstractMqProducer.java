@@ -2,10 +2,12 @@ package com.couponcopilot.core.mq.producer;
 
 import com.couponcopilot.common.exception.RemoteException;
 import com.couponcopilot.common.exception.ServiceException;
+import com.couponcopilot.core.mq.exception.MqSendException;
 import com.couponcopilot.core.mq.model.MqSendResult;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.apache.rocketmq.client.common.ClientErrorCode;
 import org.apache.rocketmq.client.exception.MQBrokerException;
 import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
@@ -59,6 +61,12 @@ public abstract class AbstractMqProducer<T> {
             Thread.currentThread().interrupt();
             throw new RemoteException("MQ 发送中断，投递结果未知", e, null);
         } catch (MQClientException | MQBrokerException | RemotingException e) {
+            // 无路由发生在选择队列前。包装的发送超时仍按结果未知处理。
+            if (e instanceof MQClientException client && client.getCause() == null
+                    && (client.getResponseCode() == ClientErrorCode.NOT_FOUND_TOPIC_EXCEPTION
+                    || client.getResponseCode() == ClientErrorCode.NO_NAME_SERVER_EXCEPTION)) {
+                throw new MqSendException(client);
+            }
             throw new RemoteException("MQ 发送未获确认，需按业务键核查", e, null);
         }
 

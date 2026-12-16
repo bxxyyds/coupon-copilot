@@ -72,7 +72,7 @@ if (prev.responseCode != '200') {
 }
 def result = new groovy.json.JsonSlurper().parseText(prev.responseDataAsString)
 def code = result.code?.toString()
-if (code == '0' && result.data != null) {
+if (code == '0' && result.data?.status == 'ACCEPTED' && result.data?.msgId) {
     prev.responseMessage = 'ok'
 } else if (code == 'B000201') {
     prev.responseMessage = 'sold_out'

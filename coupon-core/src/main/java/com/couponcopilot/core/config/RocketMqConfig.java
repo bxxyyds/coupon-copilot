@@ -1,6 +1,14 @@
 package com.couponcopilot.core.config;
 
+import com.couponcopilot.core.cache.CouponRedeemCache;
+import com.couponcopilot.core.mq.consumer.CouponRedeemConsumer;
+import com.couponcopilot.core.mq.producer.CouponRedeemProducer;
+import com.couponcopilot.core.service.CouponRedeemPersistenceService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
+import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
+import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -26,5 +34,30 @@ public class RocketMqConfig {
         producer.setRetryTimesWhenSendFailed(0);
         producer.setRetryAnotherBrokerWhenNotStoreOK(false);
         return producer;
+    }
+
+    @Bean
+    public CouponRedeemProducer redeemProducer(DefaultMQProducer client, ObjectMapper mapper,
+                                                RocketMqProperties properties) {
+        Assert.hasText(properties.redeemTopic(), "领券主题不能为空");
+        return new CouponRedeemProducer(client, mapper, properties.redeemTopic());
+    }
+
+    @Bean(initMethod = "start", destroyMethod = "shutdown")
+    @ConditionalOnProperty(prefix = "coupon.rocketmq", name = "consumer-enabled", matchIfMissing = true)
+    public DefaultMQPushConsumer redeemConsumer(RocketMqProperties properties, ObjectMapper mapper,
+                                                CouponRedeemPersistenceService persistence,
+                                                CouponRedeemCache cache) throws MQClientException {
+        Assert.hasText(properties.consumerGroup(), "领券消费组不能为空");
+        DefaultMQPushConsumer consumer = new DefaultMQPushConsumer(properties.consumerGroup());
+        consumer.setNamesrvAddr(properties.namesrvAddr());
+        consumer.setVipChannelEnabled(false);
+        consumer.setConsumeFromWhere(ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET);
+        consumer.setConsumeThreadMin(2);
+        consumer.setConsumeThreadMax(4);
+        consumer.setConsumeMessageBatchMaxSize(1);
+        consumer.subscribe(properties.redeemTopic(), CouponRedeemProducer.TAG);
+        consumer.registerMessageListener(new CouponRedeemConsumer(mapper, persistence, cache));
+        return consumer;
     }
 }

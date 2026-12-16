@@ -30,16 +30,16 @@ class CouponRedeemCacheTest {
         when(redis.getScript()).thenReturn(script);
         when(users.maxReceiveCount(7L, 123L)).thenReturn(2);
         when(script.<Long>eval(eq(RScript.Mode.READ_WRITE), anyString(), eq(RScript.ReturnType.LONG),
-                eq(List.<Object>of("cc:tpl:info:123", "cc:user:limit:7:123")), any(Object[].class)))
+                eq(List.<Object>of("cc:tpl:info:123", "cc:user:limit:7:123", "cc:redeem:pending:123")), any(Object[].class)))
                 .thenReturn(-9L, 3L);
-        assertEquals(3, cache.reserve(template, 7L, 3));
+        assertEquals(3, cache.reserve(template, 7L, 3, 99L));
         verify(users).maxReceiveCount(7L, 123L);
     }
 
     @Test
     void shouldRejectIfRedisIsUnavailableWithoutIssuingCoupon() {
         when(redis.getScript()).thenThrow(new RedisException("offline"));
-        assertThrows(ServiceException.class, () -> cache.reserve(template, 7L, 1));
+        assertThrows(ServiceException.class, () -> cache.reserve(template, 7L, 1, 99L));
         verifyNoInteractions(users);
     }
 

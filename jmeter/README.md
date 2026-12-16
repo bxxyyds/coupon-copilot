@@ -4,7 +4,7 @@
 
 ## 1. 准备环境
 
-从仓库根目录打开 PowerShell 5.1，确保项目 .env 指向本地 MySQL。启动 Docker Desktop，按项目配置启动 MySQL 和 coupon-core。无需 AI 服务。先在运行 Maven 和 JMeter 的终端设置 JDK。
+从仓库根目录打开 PowerShell 5.1，确保项目 .env 指向本地 MySQL。启动 Docker Desktop，按项目配置启动 MySQL 和 Redis。Step 33 起，领券前按 [MQ 指南](../docker/rocketmq/README.md) 创建业务主题并启用 MQ，再启动 coupon-core。无需 AI 服务。先在运行 Maven 和 JMeter 的终端设置 JDK。
 
 ```powershell
 $env:JAVA_HOME = 'D:\jdk17'
@@ -186,11 +186,11 @@ $rows | Group-Object responseMessage | Select-Object Count,Name
 $headers = @{'X-Role'='CUSTOMER';'X-User-Id'='92600001';'X-Idempotent-Key'=$key}
 $body = @{shopId=9260001;templateId=$id} | ConvertTo-Json -Compress
 $r = Invoke-RestMethod "$api/redeem" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
-if ($rows.Count -ne 100 -or @($rows | Where-Object { $_.success -ne 'true' -or $_.responseMessage -ne "coupon_$($r.data.id)" }).Count) { throw 'Unexpected replay result' }
+if ($rows.Count -ne 100 -or @($rows | Where-Object { $_.success -ne 'true' -or $_.responseMessage -ne "accepted_$($r.data.msgId)" }).Count) { throw 'Unexpected replay result' }
 docker exec coupon-copilot-redis redis-cli HMGET "cc:tpl:info:$id" stock status
 docker exec coupon-copilot-redis redis-cli GET "cc:user:limit:92600001:$id"
 ```
 
-预期 100 个成功响应只有一种 coupon_用户券ID，顺序重试复用该 ID。再按第 4 节 SQL 核实 issued = users = 1，Redis 与 MySQL 库存均为 99，用户计数为 1。100 个成功响应不代表发出了 100 张券。
+Step 33 起先按 [MQ 指南](../docker/rocketmq/README.md) 启动消息服务和消费端。预期 100 个受理响应只有一种 accepted_业务消息ID，顺序重试复用该 ID。等待消费完成后再按第 4 节 SQL 核实 issued = users = 1，Redis 与 MySQL 库存均为 99，用户计数为 1。100 个成功响应不代表发出了 100 张券。
 
 本次本地实测（店铺 9310001）三轮独立模板均达到上述预期。另通过本地 AI 确认单 2133191347715956737 增发 17 张，重复确认和携带落库幂等键直接重试后，库存始终为 117。执行中的锁键为 `cc:idem:submit:{digest}`，结果键为 `cc:idem:result:{digest}`，digest 使用 IdempotentKeyResolver 生成。

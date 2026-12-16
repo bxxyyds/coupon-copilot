@@ -76,8 +76,8 @@ if (prev.responseCode != '200') {
 }
 def result = new groovy.json.JsonSlurper().parseText(prev.responseDataAsString)
 def code = result.code?.toString()
-if (code == '0' && result.data?.id) {
-    prev.responseMessage = 'coupon_' + result.data.id
+if (code == '0' && result.data?.status == 'ACCEPTED' && result.data?.msgId) {
+    prev.responseMessage = 'accepted_' + result.data.msgId
 } else {
     prev.responseMessage = 'unexpected_' + code
     AssertionResult.setFailure(true)

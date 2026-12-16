@@ -36,6 +36,11 @@ export interface CouponTemplate {
   status: number
 }
 
+export interface CouponRedeemResp {
+  msgId: string
+  status: 'ACCEPTED' | 'UNKNOWN'
+}
+
 export interface UserCoupon {
   id: string
   userId: string

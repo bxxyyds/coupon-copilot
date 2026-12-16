@@ -14,6 +14,7 @@ public enum CouponRedeemResultEnum {
     EXPIRED(-6, BaseErrorCode.COUPON_TEMPLATE_ENDED, "优惠券已过期"),
     WRONG_SHOP(-7, BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND, "优惠券模板不存在"),
     INVALID(-8, BaseErrorCode.SERVICE_ERROR, "优惠券缓存数据异常"),
+    PENDING(-10, BaseErrorCode.SERVICE_ERROR, "领取处理中，请稍后再试"),
     NEED_HISTORY(-9, BaseErrorCode.SERVICE_ERROR, "限领计数未就绪");
 
     private final int code;

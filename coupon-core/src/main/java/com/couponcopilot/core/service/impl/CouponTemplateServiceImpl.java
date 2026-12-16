@@ -8,13 +8,13 @@ import com.couponcopilot.common.context.UserRole;
 import com.couponcopilot.common.errorcode.BaseErrorCode;
 import com.couponcopilot.common.exception.ClientException;
 import com.couponcopilot.common.exception.ServiceException;
+import com.couponcopilot.core.cache.CouponRedeemCache;
+import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
+import com.couponcopilot.core.cache.CouponTemplateCache;
+import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.common.enums.CouponSourceEnum;
 import com.couponcopilot.core.common.enums.CouponStatusEnum;
 import com.couponcopilot.core.common.enums.CouponTargetEnum;
-import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
-import com.couponcopilot.core.cache.CouponRedeemCache;
-import com.couponcopilot.core.cache.CouponTemplateCache;
-import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
@@ -145,12 +145,13 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
         }
 
         boolean cached = redeemCache.increase(req.getTemplateId(), req.getDelta());
+        boolean rebuild = !cached && !redeemCache.hasPending(req.getTemplateId());
         CouponTemplateDO refreshed = selectByShopAndId(shopId, req.getTemplateId());
         if (refreshed == null) {
             existing.setStock(existing.getStock() + req.getDelta());
             refreshed = existing;
         }
-        if (!cached) {
+        if (rebuild) {
             cache.put(CouponTemplateResp.from(refreshed));
         }
         log.info("Increased coupon template stock id={}, shopId={}, delta={}, newStock={}",

@@ -3,6 +3,7 @@ package com.couponcopilot.core.service;
 import com.couponcopilot.core.dto.req.CouponRedeemReq;
 import com.couponcopilot.core.dto.req.CouponSearchReq;
 import com.couponcopilot.core.dto.req.UserCouponPageReq;
+import com.couponcopilot.core.dto.resp.CouponRedeemResp;
 import com.couponcopilot.core.dto.resp.CouponTemplateResp;
 import com.couponcopilot.core.dto.resp.PageResp;
 import com.couponcopilot.core.dto.resp.UserCouponResp;
@@ -25,7 +26,7 @@ public interface CouponCustomerService {
     /**
      * C 端领取优惠券。
      */
-    UserCouponResp redeemCoupon(CouponRedeemReq req);
+    CouponRedeemResp redeemCoupon(CouponRedeemReq req);
 
     /**
      * C 端分页查询我的卡包。

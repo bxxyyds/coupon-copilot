@@ -74,9 +74,13 @@ export function CustomerPanel({ identity, refreshTick }: CustomerPanelProps) {
       // 响应丢失或刷新页面后仍能重试同一次领取。收到成功响应后才结束本次操作。
       const key = sessionStorage.getItem(operation) ?? crypto.randomUUID()
       sessionStorage.setItem(operation, key)
-      await redeemCoupon(identity, tpl.shopId, tpl.id, key)
-      sessionStorage.removeItem(operation)
-      setNotice(`已成功领取「${tpl.name}」！`)
+      const receipt = await redeemCoupon(identity, tpl.shopId, tpl.id, key)
+      if (receipt.status === 'UNKNOWN') {
+        setNotice(`「${tpl.name}」领取结果待核对，请先查看卡包，勿重复提交。申请号 ${receipt.msgId}`)
+      } else {
+        sessionStorage.removeItem(operation)
+        setNotice(`「${tpl.name}」领取请求已受理，请稍后刷新卡包查看。`)
+      }
       await loadAll()
     } catch (err) {
       setError(err instanceof Error ? err.message : '领券失败')

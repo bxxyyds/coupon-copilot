@@ -1,5 +1,6 @@
 import type {
   CouponCalculateResp,
+  CouponRedeemResp,
   CouponTemplate,
   Identity,
   PageResp,
@@ -35,7 +36,7 @@ export function searchCustomerCoupons(identity: Identity, keyword = '') {
 
 export function redeemCoupon(identity: Identity, shopId: string, templateId: string, key: string) {
   // 19 位雪花 ID 严禁转 JS Number()，直接按字符串传给 Jackson 反序列化为 Java Long 防精度丢失
-  return requestJson<UserCoupon>('/api/coupon/redeem', identity, {
+  return requestJson<CouponRedeemResp>('/api/coupon/redeem', identity, {
     method: 'POST',
     headers: { 'X-Idempotent-Key': key },
     body: JSON.stringify({ shopId, templateId }),

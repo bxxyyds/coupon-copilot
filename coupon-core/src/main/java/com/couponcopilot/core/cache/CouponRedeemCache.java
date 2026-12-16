@@ -34,25 +34,39 @@ public class CouponRedeemCache {
     private final RedissonClient redis;
     private final UserCouponMapper userCouponMapper;
 
-    public int reserve(CouponTemplateResp template, Long userId, int limit) {
+    public int reserve(CouponTemplateResp template, Long userId, int limit, Long msgId) {
         Long id = template.getId();
         List<Object> keys = keys(id, userId);
         String shop = template.getShopId().toString();
         String start = epoch(template.getValidStartTime());
         String end = epoch(template.getValidEndTime());
         String max = Integer.toString(limit);
-        long result = eval(REDEEM, keys, shop, start, end, max);
+        long result = eval(REDEEM, keys, shop, start, end, max, userId.toString(), msgId.toString());
         if (CouponRedeemResultEnum.NEED_HISTORY.matches(result)) {
             int history = userCouponMapper.maxReceiveCount(userId, id);
-            result = eval(REDEEM, keys, shop, start, end, max, Integer.toString(history));
+            result = eval(REDEEM, keys, shop, start, end, max, userId.toString(), msgId.toString(), Integer.toString(history));
         }
         return CouponRedeemResultEnum.requireSequence(result);
     }
 
-    public void rollback(Long templateId, Long userId, int sequence, boolean duplicate) {
+    // 在读数据库之前检查，避免读完旧库存后消费者刚好完成，导致旧值回填。
+    public boolean hasPending(Long templateId) {
+        try {
+            return redis.getMap(RedisKeyConstants.REDEEM_PENDING + templateId).isExists();
+        } catch (RedisException ex) {
+            log.warn("Cannot verify pending reservations for template={}", templateId, ex);
+            return true;
+        }
+    }
+
+    public void complete(Long templateId, Long userId, Long msgId) {
+        eval(ROLLBACK, keys(templateId, userId), "0", "complete", userId.toString(), msgId.toString());
+    }
+
+    public void rollback(Long templateId, Long userId, int sequence, Long msgId) {
         try {
             long restored = eval(ROLLBACK, keys(templateId, userId), Integer.toString(sequence),
-                    duplicate ? "duplicate" : "rollback");
+                    "rollback", userId.toString(), msgId.toString());
             if (restored != 1) {
                 log.error("Reservation changed, reconcile template={}, user={}, sequence={}", templateId, userId, sequence);
             }
@@ -94,7 +108,8 @@ public class CouponRedeemCache {
 
     private List<Object> keys(Long templateId, Long userId) {
         return List.of(RedisKeyConstants.TEMPLATE_INFO + templateId,
-                RedisKeyConstants.USER_LIMIT + userId + ":" + templateId);
+                RedisKeyConstants.USER_LIMIT + userId + ":" + templateId,
+                RedisKeyConstants.REDEEM_PENDING + templateId);
     }
 
     private String epoch(LocalDateTime time) {

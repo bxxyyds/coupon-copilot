@@ -169,3 +169,12 @@
 - **根因**：dependency:tree 显示 rocketmq-client 经 remoting、common、commons-validator 引入 commons-logging 1.2，和 Spring 的 spring-jcl 重叠。
 - **解决**：仅在 core 的 rocketmq-client 依赖排除 commons-logging。重跑全量测试与真实发送，告警消失。
 - **面试价值**：先沿依赖树定位来源，再在引入位置精确排除。
+
+---
+
+## #18｜异步领券回执变更导致压测断言失真
+- **阶段**：Step 33 异步落库
+- **现象**：检查脚本时发现旧的同 Key 计划仍读取 data.id，新回执仅有 msgId 和 status。普通领券计划只检查 data 非空，会将 UNKNOWN 也统计为成功。
+- **根因**：原接口同步返回用户券，异步接口返回受理状态，受理与实际到账发生在不同时间。
+- **解决**：三份领券 JMeter 计划要求 ACCEPTED 和非空 msgId。同 Key 计划按 msgId 对照重放，消费后再查数据库。三轮 100 并发各仅新增 1 张。验证缓存丢失时也要区分在途预扣与最终库存。
+- **面试价值**：异步接口需要分别衡量受理延迟、消费积压与最终业务结果，不能只统计 HTTP 成功率。
