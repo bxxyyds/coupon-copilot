@@ -21,6 +21,9 @@ replay_pid*
 *.log
 logs/
 
+# Local JMeter samples and reports
+/jmeter/results/
+
 # ===== Secrets (NEVER commit) =====
 .env
 .env.*

@@ -97,3 +97,12 @@
 - **根因**：16G 内存开发机同时运行本地 Ollama 的 `bge-m3`（1.2GB）与 `qwen3.5:9b`（6.2GB）时，显存/内存交替换入换出存在数秒延迟；原 `ai.rag.rewrite-timeout-seconds` 仅设为 `6s`，改写请求尚未吐完即触发超时取消并静默降级回退原句。
 - **解决**：将 [AiRagProperties.java](../ai-copilot/src/main/java/com/couponcopilot/ai/config/AiRagProperties.java) 与 [application.yml](../ai-copilot/src/main/resources/application.yml) 中的默认 `rewrite-timeout-seconds` 从 `6` 调宽至 `15`（仍支持通过环境变量 `AI_RAG_REWRITE_TIMEOUT_SECONDS` 按需覆盖）。
 - **面试价值**：直观体现了全链路 Trace 面板的排障威力——10 秒内定位是“改写超时降级”而非“向量库丢数据”或“大模型胡答”；同时也说明本地小显存部署多模型时需为模型切换预留合理超时阈值。
+
+---
+
+## #10｜千线程抢券遇到连接失败，基线采集在首轮中断
+- **阶段**：Step 26 JMeter 基线压测
+- **现象**：首轮有 416 个 HttpHostConnectException，100 次成功、484 次库存不足。本地批次采集脚本要求错误数为零，保存首轮数据后提前退出。
+- **根因**：脚本把系统可用性目标当成了采样有效条件。连接建立失败的具体原因仍未确定，MySQL 行锁数据无法解释没有 HTTP 响应的请求。
+- **解决**：保留首轮原始 JTL，将完整性检查与错误率统计分开。按相同配置继续新模板的第 2、3 轮，分别记录连接错误、预期拒绝、成功和数据库实发数。未变更服务端参数。另在 PowerShell 5.1 调用 Docker 内 MySQL 时，内嵌引号让 `-e` 的多词 SQL 被截断，改用标准输入传入纯 ASCII 查询后验证通过，中文脚本仍按 #03 处理。
+- **面试价值**：负载测试中快速失败也贡献尝试 QPS，必须结合有效响应数、错误率与数据一致性判断容量。
