@@ -5,10 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.BatchOptions;
 import org.redisson.api.RBatch;
+import org.redisson.api.RBucket;
 import org.redisson.api.RMap;
 import org.redisson.api.RMapAsync;
 import org.redisson.api.RedissonClient;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Map;
@@ -33,6 +35,19 @@ class CouponTemplateCacheTest {
                 && "0".equals(fields.get("shopId")) && !fields.containsKey("goodsCode")));
         verify(hash).expireAsync(end.atZone(ZoneId.of("Asia/Shanghai")).toInstant());
         verify(batch).execute();
+    }
+
+    @Test
+    void shouldScopeNullMarkerToShopAndExpireAfterFiveMinutes() {
+        RBucket<String> marker = mock(RBucket.class);
+        when(redis.<String>getBucket("cc:tpl:null:123")).thenReturn(marker);
+        cache.markMissing(1L, 123L);
+        verify(marker).set("1", Duration.ofMinutes(5));
+        when(marker.get()).thenReturn("1");
+        assertTrue(cache.isMissing(1L, 123L));
+        assertFalse(cache.isMissing(2L, 123L));
+        cache.clearMissing(123L);
+        verify(marker).delete();
     }
 
     @Test

@@ -5,11 +5,13 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,6 +21,15 @@ import java.util.stream.Collectors;
  * 优惠券模板 Mapper。
  */
 public interface CouponTemplateMapper extends BaseMapper<CouponTemplateDO> {
+
+    // 只加载当前店铺的 ID，包含已下线和已过期的模板，保持详情查询原有语义。
+    @Select("""
+            SELECT id FROM t_coupon_template
+            WHERE shop_id = #{shopId} AND id > #{afterId} AND del_flag = 0
+            ORDER BY id LIMIT #{pageSize}
+            """)
+    List<Long> selectTemplateIds(@Param("shopId") Long shopId, @Param("afterId") long afterId,
+                                 @Param("pageSize") int pageSize);
 
     /**
      * 按分片键 shop_id 分组批量回查模板，避免无分片键的跨分片 IN 查询。

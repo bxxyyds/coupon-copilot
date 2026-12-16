@@ -11,6 +11,7 @@ import com.couponcopilot.common.exception.ServiceException;
 import com.couponcopilot.core.common.enums.CouponSourceEnum;
 import com.couponcopilot.core.common.enums.CouponStatusEnum;
 import com.couponcopilot.core.common.enums.CouponTargetEnum;
+import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
 import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
@@ -43,6 +44,7 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
     private final CouponTemplateMapper couponTemplateMapper;
     private final ChainContext chainContext;
     private final CouponTemplateCache cache;
+    private final CouponTemplateBloomFilter bloom;
 
     @Override
     public CouponTemplateCreateResp createTemplate(CouponTemplateCreateReq req) {
@@ -70,6 +72,8 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
                 .build();
 
         couponTemplateMapper.insert(entity);
+        bloom.register(shopId, entity.getId());
+        cache.clearMissing(entity.getId());
         // MySQL 会规范化 JSON 并按 DATETIME 精度保存时间，用落库值保证冷热查询完全一致。
         try {
             CouponTemplateDO persisted = selectByShopAndId(shopId, entity.getId());

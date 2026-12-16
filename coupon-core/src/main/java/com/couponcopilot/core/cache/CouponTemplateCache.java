@@ -11,6 +11,7 @@ import org.redisson.api.RMapAsync;
 import org.redisson.api.RedissonClient;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Map;
@@ -63,6 +64,33 @@ public class CouponTemplateCache {
             batch.execute();
         } catch (RuntimeException ex) {
             log.warn("Template cache fill failed, id={}, error={}", detail.getId(), ex.toString());
+        }
+    }
+
+    public boolean isMissing(Long shopId, Long templateId) {
+        try {
+            // 同一个模板可能被错店查询，只有店铺也匹配时才允许拦截。
+            return shopId.toString().equals(redis.getBucket(RedisKeyConstants.TEMPLATE_NULL + templateId).get());
+        } catch (RuntimeException ex) {
+            log.warn("Null cache read failed, id={}, error={}", templateId, ex.toString());
+            return false;
+        }
+    }
+
+    public void markMissing(Long shopId, Long templateId) {
+        try {
+            redis.<String>getBucket(RedisKeyConstants.TEMPLATE_NULL + templateId)
+                    .set(shopId.toString(), Duration.ofMinutes(5));
+        } catch (RuntimeException ex) {
+            log.warn("Null cache write failed, id={}, error={}", templateId, ex.toString());
+        }
+    }
+
+    public void clearMissing(Long templateId) {
+        try {
+            redis.getBucket(RedisKeyConstants.TEMPLATE_NULL + templateId).delete();
+        } catch (RuntimeException ex) {
+            log.warn("Null cache eviction failed, id={}, error={}", templateId, ex.toString());
         }
     }
 

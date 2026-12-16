@@ -11,6 +11,7 @@ import com.couponcopilot.common.exception.ServiceException;
 import com.couponcopilot.core.common.enums.CouponStatusEnum;
 import com.couponcopilot.core.common.enums.UserCouponSourceEnum;
 import com.couponcopilot.core.common.enums.UserCouponStatusEnum;
+import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
 import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
@@ -50,6 +51,7 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
     private final CouponTemplateCache cache;
+    private final CouponTemplateBloomFilter bloom;
 
     @Override
     public CouponTemplateResp getTemplateDetail(Long shopId, Long templateId) {
@@ -63,8 +65,12 @@ public class CouponCustomerServiceImpl implements CouponCustomerService {
         if (cached != null) {
             return cached;
         }
+        if (cache.isMissing(shopId, templateId) || bloom.definitelyAbsent(shopId, templateId)) {
+            throw new ServiceException("优惠券模板不存在", BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND);
+        }
         CouponTemplateDO template = selectTemplateByShopAndId(shopId, templateId);
         if (template == null) {
+            cache.markMissing(shopId, templateId);
             throw new ServiceException("优惠券模板不存在", BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND);
         }
         CouponTemplateResp detail = CouponTemplateResp.from(template);

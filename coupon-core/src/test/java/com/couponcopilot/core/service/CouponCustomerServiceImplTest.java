@@ -7,6 +7,7 @@ import com.couponcopilot.common.context.UserRole;
 import com.couponcopilot.common.errorcode.BaseErrorCode;
 import com.couponcopilot.common.exception.ClientException;
 import com.couponcopilot.common.exception.ServiceException;
+import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
 import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
@@ -48,6 +49,9 @@ import static org.mockito.Mockito.when;
 class CouponCustomerServiceImplTest {
 
     @Mock
+    private CouponTemplateBloomFilter bloom;
+
+    @Mock
     private CouponTemplateCache cache;
 
     @Mock
@@ -70,7 +74,7 @@ class CouponCustomerServiceImplTest {
                 couponTemplateMapper,
                 userCouponMapper,
                 directTxTemplate,
-                new ObjectMapper(), cache
+                new ObjectMapper(), cache, bloom
         );
     }
 
@@ -100,10 +104,28 @@ class CouponCustomerServiceImplTest {
     }
 
     @Test
+    void shouldSkipSqlForBloomNegative() {
+        when(bloom.definitelyAbsent(1001L, 999L)).thenReturn(true);
+        ServiceException ex = assertThrows(ServiceException.class, () -> service.getTemplateDetail(1001L, 999L));
+        assertEquals(BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND.code(), ex.getErrorCode());
+        verify(couponTemplateMapper, never()).selectOne(any());
+        verify(cache, never()).markMissing(any(), any());
+    }
+
+    @Test
+    void shouldSkipSqlForCachedMiss() {
+        when(cache.isMissing(1001L, 999L)).thenReturn(true);
+        assertThrows(ServiceException.class, () -> service.getTemplateDetail(1001L, 999L));
+        verify(couponTemplateMapper, never()).selectOne(any());
+        verify(bloom, never()).definitelyAbsent(any(), any());
+    }
+
+    @Test
     void shouldThrowWhenTemplateDetailNotFound() {
         when(couponTemplateMapper.selectOne(any())).thenReturn(null);
 
         ServiceException ex = assertThrows(ServiceException.class, () -> service.getTemplateDetail(1001L, 999L));
+        verify(cache).markMissing(1001L, 999L);
         assertEquals(BaseErrorCode.COUPON_TEMPLATE_NOT_FOUND.code(), ex.getErrorCode());
     }
 

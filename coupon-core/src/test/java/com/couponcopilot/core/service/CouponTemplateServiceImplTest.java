@@ -7,6 +7,7 @@ import com.couponcopilot.common.context.UserRole;
 import com.couponcopilot.common.errorcode.BaseErrorCode;
 import com.couponcopilot.common.exception.ClientException;
 import com.couponcopilot.common.exception.ServiceException;
+import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
 import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
@@ -46,6 +47,9 @@ import static org.mockito.Mockito.when;
 class CouponTemplateServiceImplTest {
 
     @Mock
+    private CouponTemplateBloomFilter bloom;
+
+    @Mock
     private CouponTemplateCache cache;
 
     @Mock
@@ -60,7 +64,7 @@ class CouponTemplateServiceImplTest {
                 new TemplateParamNotNullChainHandler(),
                 new TemplateTimeChainHandler()
         ));
-        service = new CouponTemplateServiceImpl(couponTemplateMapper, chainContext, cache);
+        service = new CouponTemplateServiceImpl(couponTemplateMapper, chainContext, cache, bloom);
     }
 
     @AfterEach
@@ -90,6 +94,8 @@ class CouponTemplateServiceImplTest {
         verify(couponTemplateMapper).insert(captor.capture());
         CouponTemplateDO saved = captor.getValue();
         verify(cache).put(CouponTemplateResp.from(persisted));
+        verify(bloom).register(1001L, saved.getId());
+        verify(cache).clearMissing(saved.getId());
         assertEquals(1001L, saved.getShopId());
         assertEquals(0, saved.getStatus());
         assertNull(saved.getGoodsCode());
