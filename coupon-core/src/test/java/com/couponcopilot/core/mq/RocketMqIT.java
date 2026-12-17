@@ -15,7 +15,8 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 手动指定 -Dtest=RocketMqIT 才发送真实消息，运行前参见 docker/rocketmq/README.md。 */
-@SpringBootTest(properties = {"coupon.rocketmq.enabled=true", "coupon.rocketmq.consumer-enabled=false"})
+@SpringBootTest(properties = {"coupon.rocketmq.enabled=true", "coupon.rocketmq.consumer-enabled=false",
+        "coupon.rocketmq.delay-scan-enabled=false"})
 class RocketMqIT {
 
     record Event(String testId, String message, long timestamp) {}

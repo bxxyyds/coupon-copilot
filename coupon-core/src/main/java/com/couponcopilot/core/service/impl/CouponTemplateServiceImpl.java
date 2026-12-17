@@ -15,7 +15,9 @@ import com.couponcopilot.core.cache.CouponTemplateQueryLock;
 import com.couponcopilot.core.common.enums.CouponSourceEnum;
 import com.couponcopilot.core.common.enums.CouponStatusEnum;
 import com.couponcopilot.core.common.enums.CouponTargetEnum;
+import com.couponcopilot.core.dao.entity.CouponDelayTaskDO;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
+import com.couponcopilot.core.dao.mapper.CouponDelayTaskMapper;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
 import com.couponcopilot.core.dto.req.CouponTemplateIncreaseStockReq;
@@ -24,16 +26,20 @@ import com.couponcopilot.core.dto.req.CouponTemplateTerminateReq;
 import com.couponcopilot.core.dto.resp.CouponTemplateCreateResp;
 import com.couponcopilot.core.dto.resp.CouponTemplateResp;
 import com.couponcopilot.core.dto.resp.PageResp;
+import com.couponcopilot.core.service.CouponDelayService;
 import com.couponcopilot.core.service.CouponTemplateService;
 import com.couponcopilot.core.service.chain.ChainBizMark;
 import com.couponcopilot.core.service.chain.ChainContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 优惠券模板业务服务实现。
@@ -49,6 +55,9 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
     private final CouponTemplateBloomFilter bloom;
     private final CouponRedeemCache redeemCache;
     private final CouponTemplateQueryLock queryLock;
+    private final TransactionTemplate transaction;
+    private final CouponDelayTaskMapper delayTasks;
+    private final Optional<CouponDelayService> delayService;
 
     @Override
     public CouponTemplateCreateResp createTemplate(CouponTemplateCreateReq req) {
@@ -75,7 +84,15 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
                 .status(CouponStatusEnum.ACTIVE.getCode())
                 .build();
 
-        couponTemplateMapper.insert(entity);
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new ServiceException("建券必须独立开启短事务");
+        }
+        transaction.executeWithoutResult(status -> {
+            if (couponTemplateMapper.insert(entity) != 1) {
+                throw new ServiceException("创建优惠券模板失败");
+            }
+            delayTasks.insert(CouponDelayTaskDO.template(entity));
+        });
         bloom.register(shopId, entity.getId());
         cache.clearMissing(entity.getId());
         // MySQL 会规范化 JSON 并按 DATETIME 精度保存时间，用落库值保证冷热查询完全一致。
@@ -88,6 +105,7 @@ public class CouponTemplateServiceImpl implements CouponTemplateService {
             // 建券已提交，预热失败不能让商家误以为需要重复建券。
             log.warn("Template warm-up failed, id={}, error={}", entity.getId(), ex.toString());
         }
+        delayService.ifPresent(service -> service.dispatch(CouponDelayTaskDO.template(entity)));
         log.info("Created coupon template id={}, shopId={}, name={}, stock={}",
                 entity.getId(), entity.getShopId(), entity.getName(), entity.getStock());
 

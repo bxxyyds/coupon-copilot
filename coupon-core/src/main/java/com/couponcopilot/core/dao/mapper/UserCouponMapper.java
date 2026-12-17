@@ -13,6 +13,12 @@ import java.time.LocalDateTime;
  */
 public interface UserCouponMapper extends BaseMapper<UserCouponDO> {
 
+    @Update("""
+            UPDATE t_user_coupon SET status = 3, update_time = NOW()
+            WHERE user_id = #{userId} AND id = #{couponId} AND status = 0 AND valid_end_time <= NOW()
+            """)
+    int expireIfDue(@Param("userId") Long userId, @Param("couponId") Long couponId);
+
     // 限领计数丢失时按唯一索引恢复，不因券已使用或过期而重新分配序号。
     @Select("""
             SELECT COALESCE(MAX(receive_count), 0) FROM t_user_coupon

@@ -11,7 +11,9 @@ import com.couponcopilot.core.cache.CouponTemplateBloomFilter;
 import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.cache.CouponTemplateCache;
 import com.couponcopilot.core.cache.CouponTemplateQueryLock;
+import com.couponcopilot.core.dao.entity.CouponDelayTaskDO;
 import com.couponcopilot.core.dao.entity.CouponTemplateDO;
+import com.couponcopilot.core.dao.mapper.CouponDelayTaskMapper;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dto.req.CouponTemplateCreateReq;
 import com.couponcopilot.core.dto.req.CouponTemplateIncreaseStockReq;
@@ -33,9 +35,12 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -63,6 +68,12 @@ class CouponTemplateServiceImplTest {
     @Mock
     private CouponTemplateQueryLock queryLock;
 
+    @Mock
+    private PlatformTransactionManager manager;
+
+    @Mock
+    private CouponDelayTaskMapper tasks;
+
     private CouponTemplateServiceImpl service;
 
     @BeforeEach
@@ -74,7 +85,8 @@ class CouponTemplateServiceImplTest {
         ));
         org.mockito.Mockito.lenient().when(queryLock.withStockLock(any(), org.mockito.ArgumentMatchers.anyBoolean(), any()))
                 .thenAnswer(call -> call.<java.util.function.Supplier<?>>getArgument(2).get());
-        service = new CouponTemplateServiceImpl(couponTemplateMapper, chainContext, cache, bloom, redeemCache, queryLock);
+        service = new CouponTemplateServiceImpl(couponTemplateMapper, chainContext, cache, bloom, redeemCache,
+                queryLock, new TransactionTemplate(manager), tasks, Optional.empty());
     }
 
     @AfterEach
@@ -103,6 +115,7 @@ class CouponTemplateServiceImplTest {
         ArgumentCaptor<CouponTemplateDO> captor = ArgumentCaptor.forClass(CouponTemplateDO.class);
         verify(couponTemplateMapper).insert(captor.capture());
         CouponTemplateDO saved = captor.getValue();
+        verify(tasks).insert(CouponDelayTaskDO.template(saved));
         verify(cache).put(CouponTemplateResp.from(persisted));
         verify(bloom).register(1001L, saved.getId());
         verify(cache).clearMissing(saved.getId());

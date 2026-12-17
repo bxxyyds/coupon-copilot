@@ -2,6 +2,7 @@ package com.couponcopilot.core.service;
 
 import com.couponcopilot.common.exception.ServiceException;
 import com.couponcopilot.core.dao.entity.UserCouponDO;
+import com.couponcopilot.core.dao.mapper.CouponDelayTaskMapper;
 import com.couponcopilot.core.dao.mapper.CouponTemplateMapper;
 import com.couponcopilot.core.dao.mapper.UserCouponMapper;
 import com.couponcopilot.core.mq.model.CouponRedeemEvent;
@@ -24,8 +25,9 @@ class CouponRedeemPersistenceServiceTest {
     private final UserCouponMapper coupons = mock(UserCouponMapper.class);
     private final PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
     private final TransactionStatus status = mock(TransactionStatus.class);
+    private final CouponDelayTaskMapper tasks = mock(CouponDelayTaskMapper.class);
     private final CouponRedeemPersistenceService service = new CouponRedeemPersistenceService(
-            templates, coupons, new TransactionTemplate(manager));
+            templates, coupons, new TransactionTemplate(manager), tasks);
     private final LocalDateTime now = LocalDateTime.now();
     private final CouponRedeemEvent event = new CouponRedeemEvent(99L, 7L, 0L, 123L, 2,
             now, now.minusDays(1), now.plusDays(1));
@@ -45,6 +47,16 @@ class CouponRedeemPersistenceServiceTest {
         assertEquals(2, saved.getValue().getReceiveCount());
         assertEquals(now, saved.getValue().getReceiveTime());
         verify(manager).commit(status);
+    }
+
+    @Test
+    void taskInsertFailureRollsBackBothBusinessWrites() {
+        when(coupons.insert(any(UserCouponDO.class))).thenReturn(1);
+        when(templates.decrementStock(0L, 123L)).thenReturn(1);
+        doThrow(new IllegalStateException("task insert failed")).when(tasks).insert(any());
+        assertThrows(IllegalStateException.class, () -> service.save(event));
+        verify(manager).rollback(status);
+        verify(manager, never()).commit(any());
     }
 
     @Test

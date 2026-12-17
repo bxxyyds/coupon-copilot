@@ -70,9 +70,9 @@ class CouponRedeemTransactionIT {
         CouponRedeemEvent first = event(id);
         probe.statements.clear();
         service.save(first);
-        assertEquals(List.of("INSERT:true:false", "UPDATE:true:false"), probe.statements);
+        assertEquals(List.of("INSERT:true:false", "UPDATE:true:false", "INSERT:true:false"), probe.statements);
         service.save(first);
-        assertEquals(List.of("INSERT:true:false", "UPDATE:true:false",
+        assertEquals(List.of("INSERT:true:false", "UPDATE:true:false", "INSERT:true:false",
                 "INSERT:true:false", "SELECT:false:true"), probe.statements);
         System.out.printf("STEP35 template=%d sql:active:autoCommit=%s%n", id, probe.statements);
         DuplicateKeyException conflict = assertThrows(DuplicateKeyException.class, () -> service.save(event(id)));

@@ -23,6 +23,7 @@ import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -41,7 +42,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** 仅在本地测试库显式执行。真实建券、发消息、消费，保留新建数据用于核查。 */
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(properties = {
+        "coupon.rocketmq.delay-scan-enabled=false",
         "coupon.rocketmq.enabled=true", "coupon.rocketmq.consumer-enabled=true",
         "coupon.rocketmq.redeem-topic=cc-redeem-idem-test-topic",
         "coupon.rocketmq.consumer-group=cc-redeem-idem-test-group",
@@ -78,27 +81,32 @@ class MqConsumeIdempotencyIT {
         long template = create();
         // 在消费者线程采样，再由测试线程断言。保留真实 Redis 和数据库调用。
         List<String> phases = new CopyOnWriteArrayList<>();
+        // 消费组重启后可能先收到其他测试券的历史重试，只核查当前业务键。
         doAnswer(call -> {
-            phases.add("acquire:" + TransactionSynchronizationManager.isActualTransactionActive());
+            phases.add(call.getArgument(0, String.class) + "/acquire:" + TransactionSynchronizationManager.isActualTransactionActive());
             return call.callRealMethod();
         }).when(store).acquire(anyString(), anyString());
         doAnswer(call -> {
-            phases.add("cache:" + TransactionSynchronizationManager.isActualTransactionActive());
+            phases.add("redeem:" + call.getArgument(2) + "/cache:" + TransactionSynchronizationManager.isActualTransactionActive());
             return call.callRealMethod();
         }).when(cache).complete(eq(template), eq(USER), anyLong());
         doAnswer(call -> {
-            phases.add("done:" + TransactionSynchronizationManager.isActualTransactionActive());
+            phases.add(call.getArgument(0, String.class) + "/done:" + TransactionSynchronizationManager.isActualTransactionActive());
             return call.callRealMethod();
         }).when(store).complete(anyString(), anyString());
         String key = redeem(template);
         RBucket<String> state = redis.getBucket(RedisKeyConstants.MQ_STATE + key);
         awaitDone(state);
-        assertEquals(List.of("acquire:false", "cache:false", "done:false"), phases);
-        System.out.println("STEP35 redis transaction active " + phases);
+        List<String> current = phases.stream().filter(phase -> phase.startsWith(key + "/"))
+                .map(phase -> phase.substring(key.length() + 1)).toList();
+        assertEquals(List.of("acquire:false", "cache:false", "done:false"), current);
+        System.out.println("STEP35 redis transaction active " + current);
         ArgumentCaptor<CouponRedeemEvent> saved = ArgumentCaptor.forClass(CouponRedeemEvent.class);
-        verify(persistence).save(saved.capture());
-        CouponRedeemEvent event = saved.getValue();
-        assertEquals(key, "redeem:" + event.msgId());
+        verify(persistence, atLeastOnce()).save(saved.capture());
+        List<CouponRedeemEvent> matching = saved.getAllValues().stream()
+                .filter(item -> key.equals("redeem:" + item.msgId())).toList();
+        assertEquals(1, matching.size());
+        CouponRedeemEvent event = matching.get(0);
         // 等三次 Lua 实际返回 DONE 再删除状态键，避免与最后一次重投竞争。
         CountDownLatch skipped = new CountDownLatch(3);
         doAnswer(call -> {

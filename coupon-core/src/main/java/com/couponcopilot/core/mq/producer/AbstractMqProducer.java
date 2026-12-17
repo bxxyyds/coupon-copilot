@@ -33,6 +33,11 @@ public abstract class AbstractMqProducer<T> {
     protected abstract String key(T event);
 
     public final MqSendResult send(T event) {
+        return send(event, 0);
+    }
+
+    /** 0 表示普通消息，正数为 RocketMQ 目标投递时间戳（毫秒）。 */
+    protected final MqSendResult send(T event, long deliverTimeMs) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new ServiceException("禁止在数据库事务中发送 MQ 消息");
         }
@@ -56,7 +61,11 @@ public abstract class AbstractMqProducer<T> {
 
         SendResult result;
         try {
-            result = producer.send(new Message(topic, tag, key, body));
+            Message message = new Message(topic, tag, key, body);
+            if (deliverTimeMs > 0) {
+                message.setDeliverTimeMs(deliverTimeMs);
+            }
+            result = producer.send(message);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RemoteException("MQ 发送中断，投递结果未知", e, null);

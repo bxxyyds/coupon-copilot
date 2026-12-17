@@ -116,3 +116,32 @@ docker @admin updateTopic -n namesrv:9876 -b 127.0.0.1:10911 -t cc-redeem-idem-t
 - MqConsumeIdempotencyIT 在消费者线程检查占位、清除预扣标记、确认完成三个时点，事务状态均应为 false。已有外层事务时拒绝消费，检查 Redis 状态键和持有者键均未创建。
 
 当事务提交结果未知时，不能推断数据库已经回滚。保留库存预扣，交由消息重试。只有消息 ID、用户、店铺、模板与领取序号匹配已有记录时，才将重复写入视为已成功。不同 ID 争抢同一领取序号会保留异常，需按业务键核查。
+
+## Step 36 模板关闭、用户券过期与定时补投
+
+新建库使用最新的 docker/init.sql。已有库只需在目标库执行文件末尾 Step 36 的 CREATE TABLE 语句。不要重建数据卷。新表 t_coupon_delay_task 从本步启用后开始记录新建模板和新领取的券。历史记录需要单独按店铺或用户分批登记，扫描任务不会遍历业务分片。
+
+复用上方 PowerShell 中的 $admin 和 $mvn。Broker 时间轮需开启，本机 timerMaxDelaySec 为 259200 秒，精度为 1 秒。先启动 MySQL、Redis 和 MQ，等 Broker 已注册，再创建定时主题。
+
+```powershell
+docker @admin updateTopic -n namesrv:9876 -b 127.0.0.1:10911 -t cc-coupon-delay-topic -r 4 -w 4 -a '+message.type=DELAY'
+docker @admin topicRoute -n namesrv:9876 -t cc-coupon-delay-topic
+```
+
+- ROCKETMQ_ENABLED=true 时启用投递。ROCKETMQ_DELAY_WINDOW_SECONDS 默认 259200，须符合 Broker 配置，应用会留 5 秒余量。业务日期按 Asia/Shanghai 转为毫秒时间戳。
+- 建券和领券各在原数据库写入事务中登记任务。Step 35 所述的领券 SQL 序列从本步起多一条任务 INSERT，仍在同一短事务内。Redis、MQ 都在事务外访问。
+- PENDING 表示等待进入窗口。通过条件更新抢占后变为 SENDING，令牌有效期 60 秒。获 Broker 确认后标记 SENT。SENT 只说明投递已确认，实际状态以数据库为准。已过期的待投任务直接调用幂等处理器，成功后也标记 SENT。
+- 每天上海时间 02:00 扫描进入窗口的任务。每 30 秒检查即将到期的待投任务和占位超时的任务。每批 100 条，单轮最多 10 批，积压延续至下一轮。ROCKETMQ_DELAY_SCAN_ENABLED=false 可以停用扫描。按天调整任务时间可设置 ROCKETMQ_DELAY_SCAN_CRON。
+- 若发送超时或发送后写回失败，恢复扫描可能重复投递。消费端按 tpl_close:{templateId} 或 user_expire:{userCouponId} 幂等，SQL 再检查分片键、状态和数据库到期时间。已使用、锁定中、已撤回的券不被覆盖。模板缓存已到期时不会重建。消费者持续失败时需检查重试和死信队列。
+
+### 本地验真
+
+仅在独立本地库运行。使用独立的领券和定时主题，测试会真实建券和领券，手动调用扫描器，保留数据以便复核。不要与其他使用同一任务表的应用实例同时运行。
+
+```powershell
+docker @admin updateTopic -n namesrv:9876 -b 127.0.0.1:10911 -t cc-delay-it-redeem-topic -r 1 -w 1
+docker @admin updateTopic -n namesrv:9876 -b 127.0.0.1:10911 -t cc-delay-it-timer-topic -r 1 -w 1 -a '+message.type=DELAY'
+& $mvn -pl coupon-core -am test '-Dtest=CouponDelayIT' '-Dsurefire.failIfNoSpecifiedTests=false'
+```
+
+CouponDelayIT 将应用窗口缩为 20 秒，先验证两类任务均处于 PENDING。进入窗口后只对测试模板首次发送注入超时，提前结束该任务的抢占租期，调用恢复扫描。随后检查真实关闭、过期、Redis 完成标记和重复投递拦截。测试中首次出现 simulated timeout 日志符合预期。

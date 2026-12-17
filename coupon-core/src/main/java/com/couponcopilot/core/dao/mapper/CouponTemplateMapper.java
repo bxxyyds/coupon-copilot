@@ -22,6 +22,13 @@ import java.util.stream.Collectors;
  */
 public interface CouponTemplateMapper extends BaseMapper<CouponTemplateDO> {
 
+    @Update("""
+            UPDATE t_coupon_template SET status = 1, update_time = NOW()
+            WHERE shop_id = #{shopId} AND id = #{templateId} AND del_flag = 0
+              AND status = 0 AND valid_end_time <= NOW()
+            """)
+    int closeIfDue(@Param("shopId") Long shopId, @Param("templateId") Long templateId);
+
     // 只加载当前店铺的 ID，包含已下线和已过期的模板，保持详情查询原有语义。
     @Select("""
             SELECT id FROM t_coupon_template

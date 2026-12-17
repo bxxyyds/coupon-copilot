@@ -3,6 +3,7 @@ package com.couponcopilot.core.mq;
 import com.couponcopilot.core.cache.CouponRedeemCache;
 import com.couponcopilot.core.mq.consumer.CouponRedeemMessageHandler;
 import com.couponcopilot.core.mq.model.CouponRedeemEvent;
+import com.couponcopilot.core.service.CouponDelayService;
 import com.couponcopilot.core.service.CouponRedeemPersistenceService;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.TransactionSystemException;
@@ -13,15 +14,17 @@ import static org.mockito.Mockito.*;
 class CouponRedeemMessageHandlerTest {
     private final CouponRedeemPersistenceService persistence = mock(CouponRedeemPersistenceService.class);
     private final CouponRedeemCache cache = mock(CouponRedeemCache.class);
-    private final CouponRedeemMessageHandler handler = new CouponRedeemMessageHandler(persistence, cache);
+    private final CouponDelayService delays = mock(CouponDelayService.class);
+    private final CouponRedeemMessageHandler handler = new CouponRedeemMessageHandler(persistence, cache, delays);
     private final CouponRedeemEvent event = CouponRedeemProducerTest.event();
 
     @Test
     void completesReservationAfterSave() {
         handler.consume("redeem:99", event);
-        var order = inOrder(persistence, cache);
+        var order = inOrder(persistence, cache, delays);
         order.verify(persistence).save(event);
         order.verify(cache).complete(123L, 7L, 99L);
+        order.verify(delays).dispatch(any());
     }
 
     @Test

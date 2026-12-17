@@ -149,3 +149,17 @@ CREATE TABLE IF NOT EXISTS t_ai_trace_log (
     PRIMARY KEY (trace_id),
     KEY idx_session_create (session_id, create_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI全链路执行观测表';
+
+-- Step 36 定时消息投递。每个模板或用户券只登记一次，扫描不跨业务分片。
+CREATE TABLE IF NOT EXISTS t_coupon_delay_task (
+    tag             VARCHAR(24) NOT NULL,
+    business_id     BIGINT NOT NULL COMMENT '模板或用户券 ID',
+    shard_id        BIGINT NOT NULL COMMENT '店铺或用户 ID',
+    valid_end_time  DATETIME NOT NULL,
+    state           VARCHAR(12) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / SENDING / SENT',
+    claim_token     VARCHAR(36) DEFAULT NULL,
+    next_attempt_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tag, business_id),
+    KEY idx_delay_window (state, valid_end_time),
+    KEY idx_delay_retry (state, next_attempt_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
