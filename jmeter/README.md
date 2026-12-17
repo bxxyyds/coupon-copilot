@@ -170,7 +170,7 @@ AND coupon_template_id=@tpl GROUP BY user_id;
 
 - 同 Key 不同参数返回 A000104，非法 Key 返回 A000103。已有操作在执行且等待 2 秒仍无结果时返回 B000002，稍后使用原 Key 重试。
 - 成功时缓存业务数据 24 小时，重放时使用当前请求的 TraceId。B000003 表示写入可能已完成但未能可靠保存结果，先核对业务数据，避免盲目重试。Redis 重启、键被淘汰或超出 TTL 后不能依赖该结果。
-- 不带 Key 只对同一身份、接口和参数的同时提交做非阻塞互斥，先后到达仍可执行。旧的 redeem-same-user.jmx 在本步后可能收到 B000002。测试不同业务操作时应每次生成独立 Key。
+- 不带 Key 只对同一身份、接口和参数的同时提交做非阻塞互斥，先后到达仍可执行。redeem-same-user.jmx 将 B000002 单列为 in_progress，表示同一操作正在执行，计入预期拒绝。测试不同业务操作时应每次生成独立 Key。
 
 ### 本地复现
 
@@ -194,3 +194,10 @@ docker exec coupon-copilot-redis redis-cli GET "cc:user:limit:92600001:$id"
 Step 33 起先按 [MQ 指南](../docker/rocketmq/README.md) 启动消息服务和消费端。预期 100 个受理响应只有一种 accepted_业务消息ID，顺序重试复用该 ID。等待消费完成后再按第 4 节 SQL 核实 issued = users = 1，Redis 与 MySQL 库存均为 99，用户计数为 1。100 个成功响应不代表发出了 100 张券。
 
 本次本地实测（店铺 9310001）三轮独立模板均达到上述预期。另通过本地 AI 确认单 2133191347715956737 增发 17 张，重复确认和携带落库幂等键直接重试后，库存始终为 117。执行中的锁键为 `cc:idem:submit:{digest}`，结果键为 `cc:idem:result:{digest}`，digest 使用 IdempotentKeyResolver 生成。
+
+## Step 37 · v0.4 同口径复测
+
+1. 使用 JDK 17，启用 Redis、MySQL 和 RocketMQ，确认生产端、消费端均已启动。沿用第 2 节的身份和库存，写入每轮换新模板。先做 10、100 线程预跑，再做千人抢券和同人无 Key 百并发各三轮，最后用同一有效模板跑四档查询。保留连接失败样本。
+2. 另按 Step 30 的连接预热方法跑三轮。每轮确认 1000 次健康检查均成功，单独统计领券。Step 33 起 ok 要求 ACCEPTED 且有 msgId，仅表示受理。
+3. 同人限领 3 张时，将 redeem-same-user.jmx 另存到 results，在请求头管理器中加入 X-Idempotent-Key，值为 `v37-${__P(templateId,0)}-${__threadNum}`，每个线程独立提交一次。另用 Step 31 的同 Key 计划验证结果重放。
+4. 等待 MQ 消费，检查 `docker exec coupon-copilot-redis redis-cli HLEN "cc:redeem:pending:$id"` 归零，同时按第 4 节查库。若超时仍不一致，记录差异并检查消费积压。逐轮核对两端余量、发券人数、每人张数和库存守恒。异步到账时间需要独立测量，见 [复测报告](../docs/benchmark.md)。
